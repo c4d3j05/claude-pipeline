@@ -43,6 +43,16 @@ def test_win_and_lose():
     assert not nodes.win([], nodes.DISPATCHED, "a")
 
 
+def test_a_namesake_is_told_apart_by_its_pid():
+    cs = [_c(3, "dispatched: node=a session=pending pid=11 workspace=x"),
+          _c(8, "dispatched: node=a session=pending pid=22 workspace=x")]
+    assert nodes.win(cs, nodes.DISPATCHED, "a", pid=11) and not nodes.win(cs, nodes.DISPATCHED, "a", pid=22)
+    assert nodes.win(cs, nodes.DISPATCHED, "a")                      # node-only, as for release-owner
+    assert [c["id"] for c in nodes.mine(cs, "a", 22)] == [8]
+    assert nodes.only_ours(cs[1:], "a", 22) and not nodes.only_ours(cs, "a", 22)
+    assert not nodes.only_ours([_c(1, "release-owner: node=a")], "a", 22)
+
+
 def test_line_formats():
     assert nodes.claim_line("vm1", "task-7-x", 42) == (
         "dispatched: node=vm1 session=pending pid=42 workspace=task-7-x")
@@ -115,9 +125,10 @@ class FakeVK:
 
     def comment(self, tid, text):
         self._next += 1
-        self.comments(tid).append(_c(self._next, text))
+        store = self.store.setdefault(tid, [])     # the store itself: a test may patch `comments` to read stale
+        store.append(_c(self._next, text))
         if tid in self.after_post:
-            self.comments(tid).append(self.after_post.pop(tid))
+            store.append(self.after_post.pop(tid))
 
     def delete_comment(self, tid, cid):
         self.deleted.append((tid, cid))
@@ -222,9 +233,16 @@ def test_release_without_a_tracker_is_ours(tmp_path):
 
 def test_unreadable_owner_claims_nothing(tmp_path):
     vk = FakeVK([_t(2, REL), _t(3)])
-    vk.comments = lambda tid: (_ for _ in ()).throw(RuntimeError("down"))
+    real = vk.comments
+    vk.comments = lambda tid: (_ for _ in ()).throw(RuntimeError("down")) if tid == 900 else real(tid)
     d = _node(tmp_path, vk)
     assert [t["id"] for t in d.ready_tasks(limit=9)] == [3]
+
+
+def test_a_ticket_whose_comments_cannot_be_read_waits_a_poll(tmp_path):
+    vk = FakeVK([_t(3)])
+    vk.comments = lambda tid: (_ for _ in ()).throw(RuntimeError("down"))
+    assert _node(tmp_path, vk).ready_tasks(limit=9) == []
 
 
 def test_a_worker_claims_only_release_tickets(tmp_path):
@@ -386,6 +404,51 @@ def test_an_empty_reread_is_not_a_loss_and_is_retried(tmp_path):
     assert moves == [] and d.ledger.get(7) is None and d._said == []
 
 
+def test_a_stale_reread_leaves_our_comment_and_the_next_poll_finishes_the_claim(tmp_path):
+    import os
+    vk = FakeVK([_t(7)])
+    real = vk.comments
+    stale = {"n": 3}
+    vk.comments = lambda tid: [] if stale["n"] and not stale.update(n=stale["n"] - 1) else real(tid)
+    d = _node(tmp_path, vk)
+    assert _claim(d, vk.ready[0], []) == [] and d.ledger.get(7) is None
+    assert len(real(7)) == 1 and vk.deleted == []        # the comment stays; nobody else sees Ready as free
+    assert d._claimable(7)                                 # our own stale claim does not hold the ticket back
+    moves = []
+    assert len(_claim(d, vk.ready[0], moves)) == 1 and moves == [(7, "in_progress")]
+    assert len(real(7)) == 1 and nodes.pid_of(real(7)[0]) == os.getpid()      # no second comment
+
+
+def test_another_runs_claim_holds_the_ticket_but_a_namesake_pid_does_not_count_as_ours(tmp_path):
+    vk = FakeVK([_t(7)])
+    d = _node(tmp_path, vk)
+    vk.seed(7, 5, "<p>dispatched: node=vm2 session=pending pid=1 workspace=x</p>")
+    assert not d._claimable(7)
+    vk.store[7] = [_c(5, "dispatched: node=vm1 session=pending pid=1 workspace=x")]   # another process named vm1
+    assert not d._claimable(7)
+    vk.comments = lambda tid: (_ for _ in ()).throw(RuntimeError("503"))
+    assert not d._claimable(7)
+
+
+def test_two_nodes_with_one_name_cannot_both_win(tmp_path):
+    vk = FakeVK([_t(7)])
+    vk.seed(7, 5, "<p>dispatched: node=vm1 session=pending pid=1 workspace=x</p>")
+    d = _node(tmp_path, vk)
+    assert _claim(d, vk.ready[0], []) == [] and d.ledger.get(7) is None
+    assert [c["id"] for c in vk.comments(7)] == [5]       # ours withdrawn, the namesake's claim kept
+
+
+def test_a_failed_move_after_a_win_withdraws_the_claim(tmp_path):
+    vk = FakeVK([_t(7)])
+    d = _node(tmp_path, vk)
+    submitted = []
+    d.move = lambda tid, bucket: (_ for _ in ()).throw(RuntimeError("409"))
+    d.pool = type("P", (), {"submit": lambda self, *a, **k: submitted.append(a)})()
+    d._said, d._say, d._remember_thread = [], lambda *a, **k: None, lambda t: None
+    d.claim_and_dispatch(vk.ready[0])
+    assert submitted == [] and d.ledger.get(7) is None and vk.comments(7) == []
+
+
 def test_a_win_moves_the_ticket_only_after_the_claim_is_settled(tmp_path):
     vk = FakeVK([_t(7)])
     d = _node(tmp_path, vk)
@@ -467,7 +530,18 @@ def test_fleet_dedupes_sorts_and_counts_reachable_nodes():
         "vm3": {"ok": False, "error": "refused", "data": None}})
     f = fleet("vm1", local, res)
     assert [t["task_id"] for t in f["tasks"]] == [2, 1]
-    assert f["total"] == 3.0 and (f["reached"], f["nodes"]) == (2, 3)
+    assert f["total"] == 3.0 and (f["reached"], f["nodes"]) == (2, 3) and f["warnings"] == []
+
+
+def test_fleet_warns_when_another_node_uses_this_nodes_name():
+    from dispatcher.web.sources import Result
+    from dispatcher.web.views import fleet
+
+    local = {"node": "debian", "today_cost": 1.0, "cap": 50.0, "tasks": []}
+    res = Result("nodes", data={"vm2": {"ok": True, "error": "", "data": {**_remote(9, 5.0), "node": "debian"}}})
+    f = fleet("debian", local, res)
+    assert f["warnings"] == ["vm2 also calls itself 'debian': set a distinct PIPELINE_NODE on one of them"]
+    assert f["nodes"] == 1
 
 
 def test_node_names_with_whitespace_are_rejected(tmp_path):

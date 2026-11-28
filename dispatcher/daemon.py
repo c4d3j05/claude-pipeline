@@ -320,7 +320,7 @@ class Dispatcher:
                 # in Ready means a human re-queued it — that is a deliberate retry.
                 if row["state"] in (*ACTIVE_STATES, "pr_open", "done"):
                     continue
-            elif self.vk.has_comment_prefix(t["id"], "dispatched:"):
+            elif not self._claimable(t["id"]):
                 continue  # claimed by a run whose ledger row is gone; don't double-claim
             worker = self.cfg.pipeline_role == "worker"
             target = self._target(t, bool(repairs or holding) or worker)
@@ -417,32 +417,50 @@ class Dispatcher:
             self._clash_logged.pop(tid, None)
         return blockers
 
+    def _claimable(self, tid: int) -> bool:
+        """A Ready ticket with no ledger row may be claimed unless a `dispatched:` comment of
+        another run is on it. This process's own comments alone (a claim whose read-back was
+        stale) do not hold it back: the next claim finishes what that one started."""
+        try:
+            cs = self.vk.comments(tid)
+        except Exception as e:  # noqa: BLE001
+            log.warning("task %s: could not read its comments (%s); not claimed this poll", tid, e)
+            return False
+        return not nodes.with_prefix(cs, nodes.DISPATCHED) or nodes.only_ours(cs, self.cfg.pipeline_node, os.getpid())
+
     def claim_and_dispatch(self, task: dict) -> None:
         tid = task["id"]
         title = task.get("title", f"task-{tid}")
         slug = task_slug(tid, title)
-        me = self.cfg.pipeline_node
+        me, pid = self.cfg.pipeline_node, os.getpid()
         if self.ledger.get(tid) is not None:
             # A human re-queued a ticket this node built before: no race, whatever node name the
             # old comments carry (the node may have been renamed).
             self.move(tid, "in_progress")
-            self.comment(tid, nodes.claim_line(me, slug, os.getpid()))
+            self.comment(tid, nodes.claim_line(me, slug, pid))
         else:
-            # Settle the claim first; the bucket moves only for the winner.
+            # Settle the claim first; the bucket moves only for the winner. A node is told apart
+            # from a namesake by its pid, so two clones both called `debian` cannot both win.
             try:
-                self.vk.comment(tid, f"<p>{nodes.claim_line(me, slug, os.getpid())}</p>")
-                outcome = nodes.resolve_claim(self.vk, tid, me)
+                if not nodes.mine(nodes.with_prefix(self.vk.comments(tid), nodes.DISPATCHED), me, pid):
+                    self.vk.comment(tid, f"<p>{nodes.claim_line(me, slug, pid)}</p>")
+                outcome = nodes.resolve_claim(self.vk, tid, me, pid=pid)
             except Exception as e:  # noqa: BLE001
                 log.warning("task %s: could not settle the claim (%s); left in Ready", tid, e)
-                nodes.withdraw(self.vk, tid, me)
+                nodes.withdraw(self.vk, tid, me, pid)
                 return
             if outcome == nodes.UNKNOWN:
-                log.warning("task %s: no claim comment visible after posting; left in Ready", tid)
+                log.warning("task %s: claim comment not visible yet; finished on the next poll", tid)
                 return
             if outcome == nodes.LOST:
                 log.info("task %s claimed by another node first; withdrawing", tid)
                 return
-            self.move(tid, "in_progress")
+            try:
+                self.move(tid, "in_progress")
+            except Exception as e:  # noqa: BLE001
+                log.warning("task %s: won the claim but could not move it (%s); withdrawing", tid, e)
+                nodes.withdraw(self.vk, tid, me, pid)
+                return
         self.ledger.upsert_claim(tid, slug, slug)
         self._remember_thread(task)
         log.info("claimed task %s -> %s", tid, slug)

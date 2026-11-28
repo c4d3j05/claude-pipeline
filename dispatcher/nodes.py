@@ -17,6 +17,7 @@ DISPATCHED = "dispatched:"
 OWNER = "release-owner:"
 
 _NODE = re.compile(r"\bnode=(\S+)")
+_PID = re.compile(r"\bpid=(\d+)")
 
 
 def _text(comment: dict | str) -> str:
@@ -30,6 +31,19 @@ def node_of(comment_body: dict | str) -> str | None:
     return m.group(1) if m else None
 
 
+def pid_of(comment_body: dict | str) -> int | None:
+    """The `pid=<n>` field of a comment; None if absent."""
+    m = _PID.search(_text(comment_body))
+    return int(m.group(1)) if m else None
+
+
+def mine(comments: list[dict], node: str, pid: int | None = None) -> list[dict]:
+    """Comments posted by `node`; with `pid`, by that process of it. Two machines that share a
+    name (two clones both called `debian`) are told apart only by the pid, so the claim race
+    always passes one."""
+    return [c for c in comments if node_of(c) == node and (pid is None or pid_of(c) == pid)]
+
+
 def with_prefix(comments: list[dict], prefix: str) -> list[dict]:
     return [c for c in comments if _text(c).lower().startswith(prefix.lower())]
 
@@ -40,10 +54,10 @@ def earliest(comments: list[dict], prefix: str) -> dict | None:
     return min(found, key=lambda c: c.get("id", 0)) if found else None
 
 
-def win(comments: list[dict], prefix: str, node: str) -> bool:
-    """True when the earliest `prefix` comment names `node`."""
+def win(comments: list[dict], prefix: str, node: str, pid: int | None = None) -> bool:
+    """True when the earliest `prefix` comment names `node` (and, when given, `pid`)."""
     first = earliest(comments, prefix)
-    return first is not None and node_of(first) == node
+    return first is not None and node_of(first) == node and (pid is None or pid_of(first) == pid)
 
 
 def claim_line(node: str, slug: str, pid: int) -> str:
@@ -67,30 +81,36 @@ def _pause(seconds: float) -> None:
 WON, LOST, UNKNOWN = "won", "lost", "unknown"
 
 
-def withdraw(vk, task_id: int, node: str) -> None:
+def withdraw(vk, task_id: int, node: str, pid: int | None = None) -> None:
     """Delete our own newest `dispatched:` comment, if it is there. Never raises."""
     with contextlib.suppress(Exception):     # best effort; a stray comment is repaired by hand
-        mine = [c for c in with_prefix(named(vk.comments(task_id)), DISPATCHED)
-                if node_of(c) == node]
-        if mine:
-            vk.delete_comment(task_id, max(mine, key=lambda c: c.get("id", 0))["id"])
+        ours = mine(with_prefix(named(vk.comments(task_id)), DISPATCHED), node, pid)
+        if ours:
+            vk.delete_comment(task_id, max(ours, key=lambda c: c.get("id", 0))["id"])
 
 
-def resolve_claim(vk, task_id: int, node: str, sleep=None) -> str:
+def only_ours(comments: list[dict], node: str, pid: int) -> bool:
+    """Every `dispatched:` comment is this process's own: a claim whose read-back was stale
+    (UNKNOWN) and is visible now. The ticket is still ours to take; nobody else claimed it."""
+    found = with_prefix(comments, DISPATCHED)
+    return bool(found) and len(mine(found, node, pid)) == len(found)
+
+
+def resolve_claim(vk, task_id: int, node: str, sleep=None, pid: int | None = None) -> str:
     """After posting our `dispatched:` comment: WON if ours is the lowest id, LOST if another
     node's is (our comment is withdrawn), UNKNOWN if no named claim is visible at all (a stale
-    read; withdrawn too, the caller retries next poll). The win is confirmed by a second read
-    after a pause: an id can be allocated before it is visible. Raises what Vikunja raises."""
+    read: the comment is left in place; `only_ours` lets the next poll finish the claim). The
+    win is confirmed by a second read after a pause: an id can be allocated before it is
+    visible. Raises what Vikunja raises."""
     cs = named(vk.comments(task_id))
     if not with_prefix(cs, DISPATCHED):
-        withdraw(vk, task_id, node)
         return UNKNOWN
-    if not win(cs, DISPATCHED, node):
-        withdraw(vk, task_id, node)
+    if not win(cs, DISPATCHED, node, pid):
+        withdraw(vk, task_id, node, pid)
         return LOST
     (sleep or _pause)(1)
-    if not win(named(vk.comments(task_id)), DISPATCHED, node):
-        withdraw(vk, task_id, node)
+    if not win(named(vk.comments(task_id)), DISPATCHED, node, pid):
+        withdraw(vk, task_id, node, pid)
         return LOST
     return WON
 

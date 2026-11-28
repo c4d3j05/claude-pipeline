@@ -95,10 +95,12 @@ def fleet(local_node: str, local: dict, nodes_res: Result) -> dict | None:
     rows = [{**t, "node": here} for t in local.get("tasks") or []]
     spend_rows = [{"node": here, "spent": local.get("today_cost"), "cap": local.get("cap"), "error": ""}]
     remote = [(n, e) for n, e in ((nodes_res.data or {}).items() if nodes_res.ok else []) if n != here]
-    for name, entry in remote:           # a node that names itself like this one is not shown twice
+    warnings = []
+    for name, entry in remote:
         if entry.get("ok"):
             d = entry["data"]
-            if d.get("node") == here:
+            if d.get("node") == here:    # two machines with one name both win every claim race
+                warnings.append(f"{name} also calls itself '{here}': set a distinct PIPELINE_NODE on one of them")
                 continue
             rows += [{**t, "node": name} for t in d.get("tasks") or []]
             spend_rows.append({"node": name, "spent": d.get("today_cost"), "cap": d.get("cap"), "error": ""})
@@ -114,7 +116,7 @@ def fleet(local_node: str, local: dict, nodes_res: Result) -> dict | None:
     reached = sum(1 for r in spend_rows if not r["error"])
     error = "" if nodes_res.ok else nodes_res.error
     return {"tasks": rows, "spend": spend_rows, "total": total, "error": error,
-            "reached": reached, "nodes": len(spend_rows)}
+            "reached": reached, "nodes": len(spend_rows), "warnings": warnings}
 
 
 def health(results: dict[str, Result]) -> list[dict]:
