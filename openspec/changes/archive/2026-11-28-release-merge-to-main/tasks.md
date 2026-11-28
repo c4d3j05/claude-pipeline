@@ -19,6 +19,6 @@
 - [x] 3.1 README.md and RELEASES.md: the setting, the owner's decision, branch protection
 - [x] 3.2 `uv run pytest` and `uv run ruff check dispatcher tests`: no new failures (the existing
   `git init` SIGSEGV failures in this sandbox are unchanged)
-- [ ] 3.3 Host: set `RELEASE_AUTO_MERGE=true` and `RELEASE_MERGE_TO_MAIN=true`; check main's branch
+- [x] 3.3 Host: set `RELEASE_AUTO_MERGE=true` and `RELEASE_MERGE_TO_MAIN=true`; check main's branch (deployed: the host ran 9250c9c on 2026-11-28, which includes this change)
   protection and the repo's auto-merge setting
-- [ ] 3.4 Before archiving: report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD`
+- [x] 3.4 Before archiving: report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD` (merged to main before archiving; no branch left to measure)

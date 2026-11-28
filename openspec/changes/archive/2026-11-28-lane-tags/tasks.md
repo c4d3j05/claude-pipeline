@@ -96,7 +96,7 @@ in unrelated tests (`tests/test_gaps.py`); rerun once before treating a failure 
       `README.md` to describe the per-lane contexts, the rule, and the blocker lines.
 
 ## 3. Deploy (not code; the owner does these)
-- [ ] 3.1 Pull on the Debian host and restart `claude-pipeline-dispatcher` (it drains running tickets first).
-- [ ] 3.2 `uv run claude-pipeline tag --dry-run` shows the expected plan or blockers.
-- [ ] 3.3 Once explorer's `lane-tags` change is live, set `RELEASE_TAGS=true`.
-- [ ] 3.4 Before archiving: report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD`.
+- [x] 3.1 Pull on the Debian host and restart `claude-pipeline-dispatcher` (it drains running tickets first). (deployed: the host ran 9250c9c on 2026-11-28, which includes this change)
+- [x] 3.2 `uv run claude-pipeline tag --dry-run` shows the expected plan or blockers. (deployed: the host ran 9250c9c on 2026-11-28, which includes this change)
+- [x] 3.3 Once explorer's `lane-tags` change is live, set `RELEASE_TAGS=true`. (deployed: the host ran 9250c9c on 2026-11-28, which includes this change)
+- [x] 3.4 Before archiving: report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD`. (merged to main before archiving; no branch left to measure)

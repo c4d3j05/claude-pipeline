@@ -5,4 +5,4 @@
 - [x] 1.4 Tests in `tests/test_releases.py`; pytest (the known git-init flake on the Mac aside) and ruff pass
 
 ## 2. Deploy
-- [ ] 2.1 Pull on Debian and restart the dispatcher (it drains running tasks first)
+- [x] 2.1 Pull on Debian and restart the dispatcher (it drains running tasks first) (deployed: the host ran 9250c9c on 2026-11-28, which includes this change)

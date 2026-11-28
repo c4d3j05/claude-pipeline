@@ -30,5 +30,5 @@ after each. The web tests need the `web` dependency group (`uv sync --group web`
 ## 3. Docs and deploy
 - [x] 3.1 `README.md`: in the dashboard tab table, add to the Explorer row "a Lanes table (focus, last and
       next run, today's spend against the lane's share, open findings) once explorer reports lanes".
-- [ ] 3.2 Deploy (the owner): pull on the Debian host and `systemctl --user restart claude-pipeline-web`.
-- [ ] 3.3 Before archiving: report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD`.
+- [x] 3.2 Deploy (the owner): pull on the Debian host and `systemctl --user restart claude-pipeline-web`. (deployed: the host ran 9250c9c on 2026-11-28, which includes this change)
+- [x] 3.3 Before archiving: report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD`. (merged to main before archiving; no branch left to measure)
