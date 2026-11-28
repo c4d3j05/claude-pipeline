@@ -97,7 +97,7 @@ def test_answer_validates_and_calls_explorer_answer(cfg):
     assert a.explorer_answer(QID, "B").ok
     assert run.calls[0][0] == ["uv", "run", "--quiet", "explorer", "answer", QID, "B"]
     n = len(run.calls)
-    for qid, letter in (("q-1", "A"), (QID + "0", "A"), ("q-0123456789AB", "A"), (QID, "D"),
+    for qid, letter in (("q-1", "A"), (QID + "0", "A"), ("q-0123456789AB", "A"), (QID, "E"),
                         (QID, "a"), (QID, ""), ("q-0123456789ab; rm -rf /", "A")):
         assert a.explorer_answer(qid, letter).refused
     assert len(run.calls) == n
@@ -113,6 +113,21 @@ def test_batch_send_hold_unhold(cfg):
     assert a.explorer_batch("send", "B-x").refused
     assert a.explorer_batch("send", "b-1").refused
     assert len(run.calls) == n
+
+
+def test_close_now_runs_the_guarded_close_for_one_lane(cfg):
+    a, run = make(cfg)
+    assert a.explorer_close("billing").ok
+    assert run.calls[-1][0][4:] == ["batch", "close", "--lane", "billing", "--if-idle"]
+    n = len(run.calls)
+    assert a.explorer_close("Billing").refused and a.explorer_close("../x").refused and a.explorer_close("").refused
+    assert len(run.calls) == n
+
+
+def test_answer_d_is_passed_to_explorer(cfg):
+    a, run = make(cfg)
+    assert a.explorer_answer(QID, "D").ok and run.calls[-1][0][4:] == ["answer", QID, "D"]
+    assert a.explorer_answer(QID, "E").refused
 
 
 def test_command_failure_is_reported(cfg):
@@ -243,7 +258,10 @@ def test_routes_run_and_answer_and_batch(cfg):
     assert run.calls[-1][0][4:] == ["answer", QID, "C"]
     c.post("/action/explorer/batch", data={"action": "hold", "batch": "B-4"})
     assert run.calls[-1][0][4:] == ["batch", "hold", "B-4"]
+    c.post("/action/explorer/close", data={"lane": "billing"})
+    assert run.calls[-1][0][4:] == ["batch", "close", "--lane", "billing", "--if-idle"]
     n = len(run.calls)
+    c.post("/action/explorer/close", data={"lane": "no way"})
     r = c.post("/action/explorer/answer", data={"question": "q-1", "letter": "A"})
     assert "✗" in r.text and 'class="card error"' in r.text
     c.post("/action/explorer/answer")

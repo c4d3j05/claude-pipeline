@@ -28,12 +28,19 @@
 <section class="card">
   <h2>Lanes <span class="count">{{ lanes|length }}</span></h2>
   <table>
-    <thead><tr><th>Lane</th><th>Focus</th><th>Last run</th><th>Next run</th><th>Today</th><th>Open findings</th></tr></thead>
+    <thead><tr><th>Lane</th><th>Focus</th><th>Last run</th><th>Next run</th><th>Today</th><th>Open findings</th>{% if actions %}<th>Batch</th>{% endif %}</tr></thead>
     <tbody>
     {% for l in lanes %}
     <tr><td class="mono">{{ l.lane }}</td><td class="mono">{{ l.focus }}</td>
         <td class="muted small">{{ l.last_run|ago }}</td><td class="muted small">{{ l.next_run|until }}</td>
-        <td class="mono{{ ' alert-inline' if l.over }}">{{ l.spend }}</td><td class="mono">{{ l.open_findings }}</td></tr>
+        <td class="mono{{ ' alert-inline' if l.over }}">{{ l.spend }}</td><td class="mono">{{ l.open_findings }}</td>
+        {% if actions %}<td>
+          {# close the lane's batch without waiting for a quiet run; explorer re-checks these conditions #}
+          {% if l.in_focus %}<span class="muted small">batch in flight</span>
+          {% elif d.active_run %}<span class="muted small">run in progress</span>
+          {% elif not l.open_findings %}<span class="muted small">nothing open</span>
+          {% else %}{{ action('Close now', '/action/explorer/close', {'lane': l.lane}, 'Close the ' ~ l.lane ~ ' batch now with its open findings? It is sent after the veto window.') }}{% endif %}
+        </td>{% endif %}</tr>
     {% endfor %}
     </tbody>
   </table>

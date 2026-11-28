@@ -263,13 +263,14 @@ def lanes(ex: dict) -> list[dict]:
         if not isinstance(e, dict) or not isinstance(e.get("lane"), str) or not e["lane"]:
             continue
         f = e.get("focus")
-        if isinstance(f, dict) and f.get("batch") and isinstance(f.get("batch"), str):
+        in_focus = isinstance(f, dict) and bool(f.get("batch")) and isinstance(f.get("batch"), str)
+        if in_focus:
             focus = f"{f['batch']} · {_count(f.get('settled'))}/{_count(f.get('total'))}"
         else:
             focus = "\u2014"
         spent, budget = e.get("spent_today"), e.get("budget")
         rows.append({
-            "lane": e["lane"], "focus": focus,
+            "lane": e["lane"], "focus": focus, "in_focus": in_focus,
             "last_run": e.get("last_run"), "next_run": e.get("next_run"),
             "spend": f"{money(spent)} / {money(budget)}",
             "over": _num(spent) and _num(budget) and budget > 0 and spent >= budget,

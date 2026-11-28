@@ -119,6 +119,10 @@ def create_app(cfg: Config, sources: Sources | None = None,
         return act(request, "explorer/answer", f"{question} {letter}".strip(),
                    lambda: acts.explorer_answer(question, letter))
 
+    @app.post("/action/explorer/close", response_class=HTMLResponse)
+    def explorer_close(request: Request, lane: str = Form("")):
+        return act(request, "explorer/close", lane, lambda: acts.explorer_close(lane))
+
     @app.post("/action/explorer/batch", response_class=HTMLResponse)
     def explorer_batch(request: Request, action: str = Form(""), batch: str = Form("")):
         return act(request, f"explorer/batch/{action}"[:60], batch,
