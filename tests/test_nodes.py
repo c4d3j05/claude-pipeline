@@ -67,3 +67,175 @@ def test_node_settings_are_not_hot(tmp_path):
     cfg = _cfg(tmp_path, PIPELINE_NODE="vm1")
     (tmp_path / ".env").write_text((tmp_path / ".env").read_text() + "\nPIPELINE_NODE=other\n")
     assert cfgmod.hot_reload(cfg, str(tmp_path / ".env")).pipeline_node == "vm1"
+
+
+# --- daemon: claim race, release owner, worker role --------------------------------------------
+from .test_gaps import _dispatcher
+
+REL = "<p>Fix it</p><p>Release: R-4 · branch release/r-4</p>"
+
+
+class FakeVK:
+    """In-memory Vikunja: a board, and comments per ticket that other nodes may pre-seed."""
+
+    def __init__(self, ready, tracker=True):
+        trk = [{"id": 900, "title": "Release R-4", "description": "Batch: B-1", "done": False,
+                "labels": [{"title": "release-tracker"}]}] if tracker else []
+        self.ready, self.tracker = ready, trk
+        self.store: dict[int, list[dict]] = {}
+        self.deleted: list[tuple[int, int]] = []
+        self.after_post = {}            # task -> comment another node posts right after ours
+        self._next = 100
+
+    def board(self, *_):
+        return [{"title": "Ready", "tasks": self.tracker + self.ready}]
+
+    def tasks_in_bucket(self, b):
+        return b["tasks"]
+
+    def task_labels(self, t):
+        return {x["title"].lower() for x in t.get("labels") or []}
+
+    def has_comment_prefix(self, *_):
+        return False
+
+    def task(self, tid):
+        return next(t for t in self.ready if t["id"] == tid)
+
+    def comments(self, tid):
+        return self.store.setdefault(tid, [])
+
+    def seed(self, tid, cid, text):
+        self.comments(tid).append(_c(cid, text))
+
+    def comment(self, tid, text):
+        self._next += 1
+        self.comments(tid).append(_c(self._next, text))
+        if tid in self.after_post:
+            self.comments(tid).append(self.after_post.pop(tid))
+
+    def delete_comment(self, tid, cid):
+        self.deleted.append((tid, cid))
+        self.store[tid] = [c for c in self.comments(tid) if c["id"] != cid]
+
+
+def _t(tid, desc="", title="t"):
+    return {"id": tid, "title": title, "description": desc, "done": False, "related_tasks": {},
+            "labels": [{"title": "claude"}]}
+
+
+def _node(tmp_path, vk, **env):
+    d = _dispatcher(tmp_path, PIPELINE_NODE="vm1", **env)
+    d.vk = vk
+    return d
+
+
+def _claim(d, task, moves=None):
+    submitted = []
+    d.move = lambda tid, bucket: (moves if moves is not None else []).append((tid, bucket))
+    d.pool = type("P", (), {"submit": lambda self, *a, **k: submitted.append(a)})()
+    d.slack = type("S", (), {"__getattr__": lambda self, n: (lambda *a, **k: None)})()
+    d._remember_thread = lambda t: None
+    d.claim_and_dispatch(task)
+    return submitted
+
+
+def test_claim_without_a_rival_dispatches_as_today(tmp_path):
+    vk = FakeVK([_t(7)])
+    d = _node(tmp_path, vk)
+    moves = []
+    assert len(_claim(d, vk.ready[0], moves)) == 1
+    body = vk.comments(7)[0]["comment"]
+    assert "dispatched: node=vm1 session=pending pid=" in body
+    assert d.ledger.get(7) is not None and moves == [(7, "in_progress")] and not vk.deleted
+
+
+def test_claim_race_lost_withdraws_without_dispatching(tmp_path):
+    vk = FakeVK([_t(7)])
+    vk.seed(7, 50, "dispatched: node=vm2 session=pending pid=9 workspace=task-7-t")
+    d = _node(tmp_path, vk)
+    moves = []
+    assert _claim(d, vk.ready[0], moves) == []
+    assert vk.deleted == [(7, 101)]                      # our own comment, not the winner's
+    assert [c["id"] for c in vk.comments(7)] == [50]
+    assert d.ledger.get(7) is None
+    assert moves == [(7, "in_progress")]                 # the bucket is not moved back
+
+
+def test_claim_race_won_against_a_later_rival(tmp_path):
+    vk = FakeVK([_t(7)])
+    vk.after_post[7] = _c(500, "dispatched: node=vm2 session=pending pid=9 workspace=x")
+    d = _node(tmp_path, vk)
+    assert len(_claim(d, vk.ready[0])) == 1
+    assert d.ledger.get(7) is not None and not vk.deleted
+
+
+def test_a_dispatched_comment_without_a_node_does_not_beat_a_retry(tmp_path):
+    vk = FakeVK([_t(7)])
+    vk.seed(7, 1, "dispatched: session=old pid=1 workspace=x")       # from before nodes existed
+    d = _node(tmp_path, vk)
+    assert len(_claim(d, vk.ready[0])) == 1
+
+
+def test_release_owner_elsewhere_skips_the_ticket(tmp_path):
+    vk = FakeVK([_t(2, REL), _t(3)])
+    vk.seed(900, 10, "release-owner: node=vm2")
+    d = _node(tmp_path, vk)
+    assert [t["id"] for t in d.ready_tasks(limit=9)] == [3]            # the main ticket stays ours
+    assert [c["comment"] for c in vk.comments(900)] == ["<p>release-owner: node=vm2</p>"]
+
+
+def test_no_owner_is_posted_and_won(tmp_path):
+    vk = FakeVK([_t(2, REL)])
+    d = _node(tmp_path, vk)
+    assert [t["id"] for t in d.ready_tasks(limit=9)] == [2]
+    assert [c["comment"] for c in vk.comments(900)] == ["<p>release-owner: node=vm1</p>"]
+    assert [t["id"] for t in d.ready_tasks(limit=9)] == [2]            # read back, not posted twice
+    assert len(vk.comments(900)) == 1
+
+
+def test_lost_owner_race_deletes_our_comment_and_skips(tmp_path):
+    vk = FakeVK([_t(2, REL)])
+    vk.after_post[900] = _c(5, "release-owner: node=vm2")           # earlier id than ours
+    d = _node(tmp_path, vk)
+    assert d.ready_tasks(limit=9) == []
+    assert vk.deleted == [(900, 101)]
+    assert [c["id"] for c in vk.comments(900)] == [5]
+
+
+def test_release_without_a_tracker_is_ours(tmp_path):
+    vk = FakeVK([_t(2, REL)], tracker=False)
+    d = _node(tmp_path, vk)
+    assert [t["id"] for t in d.ready_tasks(limit=9)] == [2]
+
+
+def test_unreadable_owner_claims_nothing(tmp_path):
+    vk = FakeVK([_t(2, REL), _t(3)])
+    vk.comments = lambda tid: (_ for _ in ()).throw(RuntimeError("down"))
+    d = _node(tmp_path, vk)
+    assert [t["id"] for t in d.ready_tasks(limit=9)] == [3]
+
+
+def test_a_worker_claims_only_release_tickets(tmp_path):
+    vk = FakeVK([_t(2, REL), _t(3, "<p>hotfix</p>")])
+    assert [t["id"] for t in _node(tmp_path, vk, PIPELINE_ROLE="worker").ready_tasks(9)] == [2]
+    vk = FakeVK([_t(2, REL), _t(3, "<p>hotfix</p>")])
+    assert [t["id"] for t in _node(tmp_path, vk).ready_tasks(9)] == [2, 3]
+
+
+@pytest.mark.parametrize("role", ["worker", "coordinator"])
+def test_a_worker_runs_no_release_or_tag_pass(tmp_path, monkeypatch, role):
+    import dispatcher.daemon as dmod
+
+    vk = FakeVK([])
+    d = _node(tmp_path, vk, PIPELINE_ROLE=role, RELEASE_TAGS="true")
+    ran: list[str] = []
+    d.pool = type("P", (), {"submit": lambda self, fn, *a: ran.append(fn.__name__)})()
+    d.refresh_board = lambda: None
+    d.view_id = 1
+    d._reload_config = lambda: None
+    d._honor_cancels = lambda: None
+    monkeypatch.setattr(dmod, "process_closed_prs", lambda *a: None)
+    monkeypatch.setattr(dmod, "watch_open_prs", lambda *a: None)
+    d.tick()
+    assert ran == ([] if role == "worker" else ["_safe_release_pass", "_safe_tag_pass"])

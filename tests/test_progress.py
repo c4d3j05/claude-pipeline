@@ -197,7 +197,9 @@ def test_claiming_announces_the_pickup(tmp_path):
     d.move = lambda *a: None
     d.comment = lambda *a: None
     d.pool = type("P", (), {"submit": lambda self, *a, **k: None})()
-    d.vk = type("VK", (), {"task": lambda self, tid: {"description": ""}})()
+    mine = [{"id": 1, "comment": f"<p>dispatched: node={d.cfg.pipeline_node} session=pending</p>"}]
+    d.vk = type("VK", (), {"task": lambda self, tid: {"description": ""},
+                           "comments": lambda self, tid: mine})()
     d.claim_and_dispatch({"id": 7, "title": "Add the thing", "description": ""})
     assert d.slack.lines and "Picked up task 7" in d.slack.lines[0][1] and "Add the thing" in d.slack.lines[0][1]
 
