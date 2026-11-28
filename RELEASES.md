@@ -13,7 +13,8 @@ The owner decided on 2026-11-22:
 
 Both are off when unset (the code default), and with them off a human merges and everything else
 works the same. **This deployment runs with both on** (the owner's decision above), which is what
-`.env.example` shows. A ticket
+`.env.example` shows. `RELEASE_TAGS` (release tags, see the README) is also on in this deployment
+(owner decision 2026-11-24). A ticket
 PR into main (a DM ticket, a hotfix) is never merged by the pipeline. `spec.md` is the owner's to
 update.
 
@@ -78,6 +79,7 @@ next merged into the release branch. A release ticket still waits for main work 
 | `RELEASE_AUTO_MERGE` | `false` | `true` | Merge a release ticket's PR into its release branch once its gates pass. |
 | `RELEASE_TICKET_MERGE_METHOD` | `merge` | `merge` | How that merge is done: `merge` (a merge commit), `squash` or `rebase`. A refused merge is logged and posts "needs attention". |
 | `RELEASE_MERGE_TO_MAIN` | `false` | `true` | Merge the release PR into main, with a merge commit, once every ticket is done and the release head is green. |
+| `RELEASE_TAGS` | `false` | `true` | Tag the base branch when explorer marks a commit `explorer/batch-settled` (or `explorer/batch-settled/<lane>`); see the README, "Release tags". |
 | `RELEASE_PR_LABEL` | `claude-release` | `claude-release` | Label of the release -> main PRs. |
 | `RELEASE_CHECK_CMD` | (empty) | (empty) | Extra check on a release head after the tests, run in its workspace, e.g. `cd backend && poetry run python manage.py makemigrations --check --dry-run`. Django's test run already fails on conflicting migrations. |
 

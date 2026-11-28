@@ -128,7 +128,7 @@ test run beyond removing credentials from it.
 | `nightly` | Run the nightly maintenance pass (`ntree doctor` + report). |
 | `prepare-repo` | Drop `worker-settings.json` + `CLAUDE.md` template into `TARGET_REPO_PATH`. |
 | `dashboard` | Terminal control panel: live worker status + edit config + pause/retry/cancel (`--once` for a one-shot text snapshot). |
-| `web` | Read-only web dashboard for the whole factory: pipeline, the Vikunja board, claude-planner and explorer. |
+| `web` | Web dashboard for the whole factory (read-only unless `DASHBOARD_ACTIONS` is on): pipeline, the Vikunja board, claude-planner and explorer. |
 | `release-claim` | `release-claim N [--clear]`: show or delete the `dispatched:` claim comments of ticket N (see Several nodes). |
 | `release-owner` | `release-owner R-n [--set NODE \| --clear]`: show or repair the node that builds a release (see Several nodes). |
 | `tag` | One release-tag pass now (`RELEASE_TAGS`); `--dry-run` prints the tag, commit, batches and notes it would create. |
@@ -343,7 +343,7 @@ dispatcher/        the daemon (poll, claim, prompt, worker, gate, review, PR, cl
   nodes.py         several nodes on one queue: claim race, release owner (comment protocol)
   daemon.py        the main loop and per-task pipeline
   dashboard.py     terminal dashboard data + controls (gather_status)
-  web/             read-only web dashboard: sources (cache), views (alerts), app (FastAPI + HTMX)
+  web/             web dashboard (read-only unless DASHBOARD_ACTIONS): sources (cache), views (alerts), app (FastAPI + HTMX)
 templates/         worker-settings.json + CLAUDE.md template dropped into target repos
 launchd/           dispatcher (KeepAlive) + nightly (03:00) agents
 scripts/install.sh install the launchd agents

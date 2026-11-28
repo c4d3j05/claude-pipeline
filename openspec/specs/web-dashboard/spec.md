@@ -5,17 +5,19 @@ TBD - created by archiving change web-dashboard. Update Purpose after archive.
 
 ## Requirements
 
-### Requirement: Read-only dashboard
+### Requirement: Read-only by default
 `claude-pipeline web` SHALL serve a dashboard on `DASHBOARD_HOST:DASHBOARD_PORT` (default
-127.0.0.1:8090) that only reads: GET routes only, no change to the ledger, Vikunja, claude-planner or
-explorer.
+127.0.0.1:8090) that only reads by default: GET routes only, no change to the ledger, Vikunja, claude-planner or
+explorer. Superseded in part by the later settings and actions requirements below: with
+`DASHBOARD_ACTIONS` on, the dashboard also shows buttons and forms and accepts POST on `/action/...`
+and the settings routes; with it off (the default) the dashboard stays read-only.
 
 #### Scenario: A write is refused
-- **WHEN** a client sends POST to any dashboard route
-- **THEN** the server answers 405 and nothing changes
+- **WHEN** a client sends POST to any dashboard route and `DASHBOARD_ACTIONS` is off
+- **THEN** the server refuses it (405, or 404 for `/action/...`) and nothing changes
 
 ### Requirement: Factory-wide tabs
-The dashboard SHALL show five tabs, each refreshed by HTMX every `DASHBOARD_REFRESH_SEC`:
+The dashboard SHALL show these five base tabs (the Services, Lanes and Settings requirements below add more), each refreshed by HTMX every `DASHBOARD_REFRESH_SEC`:
 - Overview: health, spend against caps, and alerts
 - Board: Vikunja tasks by bucket
 - Pipeline: workers and tickets
