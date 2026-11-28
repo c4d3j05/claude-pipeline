@@ -86,6 +86,31 @@ def spend(results: dict[str, Result]) -> list[dict]:
     return rows
 
 
+def fleet(local_node: str, local: dict, nodes_res: Result) -> dict | None:
+    """The Pipeline tab across nodes: every ticket with its node (this node first), today's spend
+    per node and in total, and the nodes that could not be read. None when no other node is set."""
+    if not nodes_res.configured:
+        return None
+    here = local.get("node") or local_node
+    rows = [{**t, "node": here} for t in local.get("tasks") or []]
+    spend_rows = [{"node": here, "spent": local.get("today_cost"), "cap": local.get("cap"), "error": ""}]
+    for name, entry in (nodes_res.data or {}).items() if nodes_res.ok else []:
+        if entry.get("ok"):
+            d = entry["data"]
+            rows += [{**t, "node": name} for t in d.get("tasks") or []]
+            spend_rows.append({"node": name, "spent": d.get("today_cost"), "cap": d.get("cap"), "error": ""})
+        else:
+            spend_rows.append({"node": name, "spent": None, "cap": None, "error": entry.get("error") or "?"})
+    total = 0.0
+    for r in spend_rows:
+        try:
+            total += float(r["spent"])
+        except (TypeError, ValueError):
+            pass
+    error = "" if nodes_res.ok else nodes_res.error
+    return {"tasks": rows, "spend": spend_rows, "total": total, "error": error}
+
+
 def health(results: dict[str, Result]) -> list[dict]:
     """One line per service: up, paused, down or not configured, and what it is doing."""
     out = []

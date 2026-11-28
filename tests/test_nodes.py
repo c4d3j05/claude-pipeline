@@ -289,3 +289,68 @@ def test_a_cleared_owner_goes_to_the_next_claimant(tmp_path):
     d._owner_cache.clear()
     assert [t["id"] for t in d.ready_tasks(limit=9)] == [2]
     assert nodes.node_of(vk.comments(900)[0]) == "vm1"
+
+
+# --- dashboard -------------------------------------------------------------------------------------
+class _Resp:
+    def __init__(self, body, status=200):
+        self._body, self.status_code, self.ok = body, status, status < 400
+
+    def json(self):
+        return self._body
+
+
+def _remote(task_id, cost):
+    return {"node": "vm2", "role": "worker", "today_cost": cost, "cap": 50.0, "tasks": [
+        {"task_id": task_id, "slug": f"task-{task_id}-remote", "state": "working", "cost": 1.0,
+         "retries": "0/0", "pr_url": "", "elapsed": "01:00", "cancel": False, "activity": "",
+         "started_at": "2026-11-22T14:00:00", "updated_at": "2026-11-22T14:03:00",
+         "url": f"https://vk.example/tasks/{task_id}"}]}
+
+
+def test_nodes_reader_merges_a_reachable_and_an_unreachable_node(tmp_path):
+    from dispatcher.web.sources import read_nodes
+
+    cfg = _cfg(tmp_path, DASHBOARD_NODES="vm2=http://h2:8090,vm3=http://h3:8090,vm4=http://h4:8090")
+
+    def get(url, timeout):
+        assert timeout == 5
+        if "h2" in url:
+            assert url == "http://h2:8090/api/pipeline.json"
+            return _Resp({"source": "pipeline", "ok": True, "data": _remote(31, 3.5)})
+        if "h3" in url:
+            raise ConnectionError("connection refused")
+        return _Resp({"ok": False, "error": "locked", "data": None}, 200)
+
+    out = read_nodes(cfg, get=get)
+    assert out["vm2"]["ok"] and out["vm2"]["data"]["today_cost"] == 3.5
+    assert not out["vm3"]["ok"] and "connection refused" in out["vm3"]["error"]
+    assert not out["vm4"]["ok"] and out["vm4"]["error"] == "locked"
+
+
+def _page(cfg, nodes_data):
+    from fastapi.testclient import TestClient
+
+    from dispatcher.web.app import create_app
+    from dispatcher.web.sources import Sources
+
+    from .test_web import BOARD, EXPLORER, PIPELINE, PLANNER
+
+    pipe = {**PIPELINE, "node": "vm1", "role": "coordinator"}
+    readers = {"pipeline": lambda: pipe, "board": lambda: BOARD, "planner": lambda: PLANNER,
+               "explorer": lambda: EXPLORER, "nodes": (lambda: nodes_data) if nodes_data else None}
+    return TestClient(create_app(cfg, Sources(cfg, readers=readers))).get("/section/pipeline").text
+
+
+def test_pipeline_tab_shows_nodes_spend_total_and_unreachable_rows(tmp_path):
+    cfg = _cfg(tmp_path, DASHBOARD_NODES="vm2=http://h2:8090,vm3=http://h3:8090")
+    html = _page(cfg, {"vm2": {"ok": True, "error": "", "data": _remote(31, 3.5)},
+                       "vm3": {"ok": False, "error": "connection refused", "data": None}})
+    assert "<th>Node</th>" in html and "task-31-remote" in html and "task-7-export" in html
+    assert "node vm3 unreachable: connection refused" in html
+    assert "$7.50" in html                       # 4.00 here + 3.50 on vm2
+
+
+def test_pipeline_tab_is_unchanged_without_dashboard_nodes(tmp_path):
+    html = _page(_cfg(tmp_path), None)
+    assert "<th>Node</th>" not in html and "Total" not in html and "task-7-export" in html
