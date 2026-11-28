@@ -187,6 +187,42 @@ def test_a_conflict_is_reported_and_the_branch_is_left_alone(origin, tmp_path):
     assert not list((tmp_path / "scratch").glob("*"))                                  # scratch cleaned
 
 
+def _flaky_push(failures):
+    """A git runner whose merge-sync push (`HEAD:refs/heads/...`) fails `failures` times."""
+    state = {"left": failures, "pushes": 0}
+
+    def run(cmd, *a, **k):
+        if cmd[:2] == ["git", "push"] and any(str(x).startswith("HEAD:refs/heads/") for x in cmd):
+            state["pushes"] += 1
+            if state["left"] > 0:
+                state["left"] -= 1
+                return subprocess.CompletedProcess(cmd, 1, "", "rejected: fetch first")
+        return subprocess.run(cmd, *a, **k)
+    return run, state
+
+
+def test_a_push_race_is_retried_and_then_merged(origin, tmp_path):
+    bare, seed, repo = origin
+    run, state = _flaky_push(1)
+    g = rl.ReleaseGit(repo, tmp_path / "scratch", run=run)
+    g.sync("release/r-4")
+    _push_main(seed, "hotfix.py", "fix\n")
+    s = g.sync("release/r-4")
+    assert s.ok and s.merged and state["pushes"] == 2
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", "main", "release/r-4"], cwd=bare).returncode == 0
+
+
+def test_three_failed_pushes_give_up(origin, tmp_path):
+    _bare, seed, repo = origin
+    run, state = _flaky_push(9)
+    g = rl.ReleaseGit(repo, tmp_path / "scratch", run=run)
+    g.sync("release/r-4")
+    _push_main(seed, "hotfix.py", "fix\n")
+    s = g.sync("release/r-4")
+    assert not s.ok and s.conflict == [] and s.error.startswith("push failed: ") and state["pushes"] == 3
+    assert not list((tmp_path / "scratch").glob("*"))
+
+
 def test_a_ticket_branch_takes_the_moved_release_head(origin, tmp_path):
     _bare, seed, repo = origin
     g = rl.ReleaseGit(repo, tmp_path / "scratch")
