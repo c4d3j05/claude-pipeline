@@ -7,6 +7,7 @@ Commands:
   nightly      Run the nightly pass (ntree doctor + report) and exit.
   prepare-repo Drop worker-settings.json + CLAUDE.md template into the target repo.
   web          Serve the read-only web dashboard.
+  release-owner  Show, set (--set NODE) or clear (--clear) the node that builds a release.
 """
 
 from __future__ import annotations
@@ -204,6 +205,31 @@ def cmd_sync(args) -> int:
     return 0
 
 
+def cmd_release_owner(args) -> int:
+    """Show, set or clear the node that builds a release (the tracker's `release-owner:` comment)."""
+    from . import nodes, releases
+    from .vikunja import Vikunja
+
+    cfg = _load(args.env)
+    rel = args.release.upper()
+    try:
+        vk = Vikunja(cfg.vikunja_url, cfg.vikunja_token)
+        tracker = releases.trackers(vk.board(cfg.project_id, vk.kanban_view_id(cfg.project_id))).get(rel)
+        if tracker is None:
+            print(f"no tracker for release {rel} on the board", file=sys.stderr)
+            return 1
+        if args.clear or args.set:
+            if args.set:
+                nodes.set_owner(vk, tracker["id"], args.set)
+            else:
+                print(f"cleared {nodes.clear_owner(vk, tracker['id'])} owner comment(s)")
+        print(nodes.describe_owner(vk, tracker["id"]) or f"{rel} has no owner yet")
+    except Exception as e:  # noqa: BLE001
+        print(f"release-owner failed: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_prepare_repo(args) -> int:
     cfg = _load(args.env)
     log = logmod.get("prepare-repo")
@@ -261,6 +287,12 @@ def main(argv: list[str] | None = None) -> int:
     tg = sub.add_parser("tag", help="tag the newest settled commit now (RELEASE_TAGS, integration D17)")
     tg.add_argument("--dry-run", action="store_true", help="print what would be tagged; change nothing")
     tg.set_defaults(func=cmd_tag)
+    ro = sub.add_parser("release-owner", help="show, set or clear the node that builds a release")
+    ro.add_argument("release", help="release id, e.g. R-4")
+    grp = ro.add_mutually_exclusive_group()
+    grp.add_argument("--set", metavar="NODE", help="make NODE the owner (replaces the current one)")
+    grp.add_argument("--clear", action="store_true", help="remove the owner; the next claimant takes it")
+    ro.set_defaults(func=cmd_release_owner)
     pr = sub.add_parser("prepare-repo", help="install worker-settings.json + CLAUDE.md into target repo")
     pr.add_argument("--force", action="store_true", help="overwrite an existing CLAUDE.md")
     pr.set_defaults(func=cmd_prepare_repo)

@@ -24,9 +24,38 @@
   {% else %}<p class="muted">No worker is busy.</p>{% endif %}
 </section>
 
+{% if fleet %}
+<section class="card">
+  <h2>Nodes</h2>
+  <table>
+    <thead><tr><th>Node</th><th>Spent today</th><th>Cap</th></tr></thead>
+    <tbody>
+    {% for n in fleet.spend %}
+    {% if n.error %}<tr class="muted"><td>{{ n.node }}</td><td colspan="2">node {{ n.node }} unreachable: {{ n.error }}</td></tr>
+    {% else %}<tr><td>{{ n.node }}</td><td class="mono">{{ n.spent|money }}</td><td class="mono">{{ n.cap|money }}</td></tr>{% endif %}
+    {% endfor %}
+    {% if fleet.error %}<tr class="muted"><td colspan="3">other nodes could not be read: {{ fleet.error }}</td></tr>{% endif %}
+    {% for w in fleet.warnings %}<tr><td colspan="3" class="alert-inline">{{ w }}</td></tr>{% endfor %}
+    <tr><td><strong>Total</strong></td><td class="mono"><strong>{{ fleet.total|money }}</strong></td><td class="muted small">{% if fleet.reached < fleet.nodes %}{{ fleet.reached }} of {{ fleet.nodes }} nodes{% endif %}</td></tr>
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
 <section class="card">
   <h2>Tickets</h2>
-  {% if d.tasks %}
+  {% if fleet and fleet.tasks %}
+  <table>
+    <thead><tr><th>Node</th><th>Task</th><th>State</th><th>Spent</th><th>PR</th><th>Started</th><th>Updated</th></tr></thead>
+    <tbody>
+    {% for t in fleet.tasks[:200] %}
+    <tr><td>{{ t.node }}</td><td>{{ link(t.url, '#' ~ t.task_id) }} <span class="muted small">{{ t.slug }}</span></td><td>{{ badge(t.state) }}{% if actions and t.state == 'blocked' and t.node == d.node %} {{ action('Retry', '/action/pipeline/retry', {'task': t.task_id|string}, 'Retry #' ~ t.task_id ~ '? It goes back to Ready and is claimed again.') }}{% endif %}</td>
+        <td class="mono">{{ t.cost|money }}</td><td>{% if t.pr_url %}{{ link(t.pr_url, '#' ~ t.pr_url.rsplit('/', 1)[-1]) }}{% endif %}</td>
+        <td class="muted small">{{ t.started_at|ago }}</td><td class="muted small">{{ t.updated_at|ago }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% elif d.tasks %}
   <table>
     <thead><tr><th>Task</th><th>State</th><th>Spent</th><th>PR</th><th>Started</th><th>Updated</th></tr></thead>
     <tbody>

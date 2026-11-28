@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import config as cfgmod
-from . import infra, releases, slackthread, tagging, touches
+from . import infra, nodes, releases, slackthread, tagging, touches
 from . import pr as prmod
 from .cleanup import process_closed_prs, sync_deleted_tasks, watch_open_prs
 from .config import Config
@@ -123,6 +123,8 @@ class Dispatcher:
         self.tagger = tagging.Tagger(cfg, slack=self.slack, ledger=self.ledger)
         self._last_tag_pass = float("-inf")
         self._tag_pass_running = threading.Event()
+        self._owner_cache: dict[str, str] = {}            # release -> owning node (this tick)
+        self._owner_logged: dict[int, str] = {}           # task -> owner it was last skipped for
 
     # --- bucket / label resolution --------------------------------------
     def refresh_board(self) -> None:
@@ -174,6 +176,9 @@ class Dispatcher:
             sync_deleted_tasks(self.cfg, self.ledger, self.ntree, self.vk, self.logs_root)
         except Exception:
             log.exception("startup sync of deleted tickets failed")
+        log.info("node %s, role %s", self.cfg.pipeline_node, self.cfg.pipeline_role)
+        if self.cfg.pipeline_role == "coordinator":
+            log.warning("role is coordinator: exactly one coordinator may run per project")
         log.info(
             "dispatcher up: project=%s view=%s max_workers=%s repo=%s",
             self.cfg.project_id, self.view_id, self.cfg.max_workers, self.cfg.repo_path,
@@ -241,6 +246,8 @@ class Dispatcher:
     def tick(self) -> None:
         self._reload_config()
         self._honor_cancels()
+        self._owner_cache.clear()
+        worker = self.cfg.pipeline_role == "worker"      # a worker runs no release/tag pass
 
         now = time.monotonic()
         if now - self._last_cleanup >= CLEANUP_INTERVAL:
@@ -248,11 +255,12 @@ class Dispatcher:
             self.refresh_board()
             process_closed_prs(self.cfg, self.ledger, self.ntree, self.vk, self.buckets, self.slack)
             watch_open_prs(self.cfg, self.ledger, self.vk, self.slack)
-            if not self._release_pass_running.is_set():
+            if not worker and not self._release_pass_running.is_set():
                 self._release_pass_running.set()
                 self.pool.submit(self._safe_release_pass)
 
-        self._maybe_tag(now)
+        if not worker:
+            self._maybe_tag(now)
 
         # Operator pause (from the dashboard): keep running workers, stop claiming.
         if self.ledger.is_paused():
@@ -312,9 +320,14 @@ class Dispatcher:
                 # in Ready means a human re-queued it — that is a deliberate retry.
                 if row["state"] in (*ACTIVE_STATES, "pr_open", "done"):
                     continue
-            elif self.vk.has_comment_prefix(t["id"], "dispatched:"):
+            elif not self._claimable(t["id"]):
                 continue  # claimed by a run whose ledger row is gone; don't double-claim
-            target = self._target(t, bool(repairs or holding))
+            worker = self.cfg.pipeline_role == "worker"
+            target = self._target(t, bool(repairs or holding) or worker)
+            if worker and target is None:
+                continue           # hotfix and DM tickets stay on the coordinator
+            if target and self._owned_elsewhere(t["id"], target.release, board):
+                continue
             if target and repairs.get(target.release) not in (None, t["id"]):
                 if self._repair_logged.get(t["id"]) != target.release:
                     self._repair_logged[t["id"]] = target.release
@@ -332,7 +345,37 @@ class Dispatcher:
             if planned:
                 holding.append((t["id"], planned, target.branch if target else None))
             out.append(t)
+        in_ready = {t["id"] for t in self.vk.tasks_in_bucket(ready)}
+        self._owner_logged = {k: v for k, v in self._owner_logged.items() if k in in_ready}
         return out
+
+    def _release_owner(self, release: str, board: list[dict]) -> str:
+        """The node that builds `release` (cached for the tick); this node when it cannot tell."""
+        me = self.cfg.pipeline_node
+        if release not in self._owner_cache:
+            tracker = releases.trackers(board).get(release)
+            if tracker is None:
+                log.info("release %s has no tracker; building it on node %s", release, me)
+                owner = me
+            else:
+                try:
+                    owner = nodes.release_owner(self.vk, tracker["id"], me)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("could not read the owner of release %s: %s", release, e)
+                    return ""            # unknown: claim nothing of it this tick, and do not cache
+            self._owner_cache[release] = owner
+        return self._owner_cache[release]
+
+    def _owned_elsewhere(self, tid: int, release: str, board: list[dict]) -> bool:
+        owner = self._release_owner(release, board)
+        if owner == "":
+            return True
+        if owner == self.cfg.pipeline_node:
+            return False
+        if self._owner_logged.get(tid) != owner:
+            self._owner_logged[tid] = owner
+            log.info("task %s: release %s is built by node %s; not claiming", tid, release, owner)
+        return True
 
     def _target(self, task: dict, needed: bool) -> releases.Target | None:
         """The ticket's release (its `Release:` line); the description is fetched only if needed."""
@@ -374,13 +417,50 @@ class Dispatcher:
             self._clash_logged.pop(tid, None)
         return blockers
 
+    def _claimable(self, tid: int) -> bool:
+        """A Ready ticket with no ledger row may be claimed unless a `dispatched:` comment of
+        another run is on it. This process's own comments alone (a claim whose read-back was
+        stale) do not hold it back: the next claim finishes what that one started."""
+        try:
+            cs = self.vk.comments(tid)
+        except Exception as e:  # noqa: BLE001
+            log.warning("task %s: could not read its comments (%s); not claimed this poll", tid, e)
+            return False
+        return not nodes.with_prefix(cs, nodes.DISPATCHED) or nodes.only_ours(cs, self.cfg.pipeline_node, os.getpid())
+
     def claim_and_dispatch(self, task: dict) -> None:
         tid = task["id"]
         title = task.get("title", f"task-{tid}")
         slug = task_slug(tid, title)
-        # Claim: move + marker comment (guards against re-claim).
-        self.move(tid, "in_progress")
-        self.comment(tid, f"dispatched: session=pending pid={os.getpid()} workspace={slug}")
+        me, pid = self.cfg.pipeline_node, os.getpid()
+        if self.ledger.get(tid) is not None:
+            # A human re-queued a ticket this node built before: no race, whatever node name the
+            # old comments carry (the node may have been renamed).
+            self.move(tid, "in_progress")
+            self.comment(tid, nodes.claim_line(me, slug, pid))
+        else:
+            # Settle the claim first; the bucket moves only for the winner. A node is told apart
+            # from a namesake by its pid, so two clones both called `debian` cannot both win.
+            try:
+                if not nodes.mine(nodes.with_prefix(self.vk.comments(tid), nodes.DISPATCHED), me, pid):
+                    self.vk.comment(tid, f"<p>{nodes.claim_line(me, slug, pid)}</p>")
+                outcome = nodes.resolve_claim(self.vk, tid, me, pid=pid)
+            except Exception as e:  # noqa: BLE001
+                log.warning("task %s: could not settle the claim (%s); left in Ready", tid, e)
+                nodes.withdraw(self.vk, tid, me, pid)
+                return
+            if outcome == nodes.UNKNOWN:
+                log.warning("task %s: claim comment not visible yet; finished on the next poll", tid)
+                return
+            if outcome == nodes.LOST:
+                log.info("task %s claimed by another node first; withdrawing", tid)
+                return
+            try:
+                self.move(tid, "in_progress")
+            except Exception as e:  # noqa: BLE001
+                log.warning("task %s: won the claim but could not move it (%s); withdrawing", tid, e)
+                nodes.withdraw(self.vk, tid, me, pid)
+                return
         self.ledger.upsert_claim(tid, slug, slug)
         self._remember_thread(task)
         log.info("claimed task %s -> %s", tid, slug)
@@ -813,8 +893,8 @@ class Dispatcher:
         else:
             result, rc = self._launch(tid, worktree, slug, task_prompt, "session.jsonl")
         if not gates_only:
-            self.comment(tid, f"dispatched: session={result.session_id} pid={os.getpid()} "
-                              f"workspace={slug}")
+            self.comment(tid, f"dispatched: node={cfg.pipeline_node} session={result.session_id} "
+                              f"pid={os.getpid()} workspace={slug}")
             run = _Run(result=result, session_id=result.session_id)
             stop = self._stop_reason(tid, result, rc)
         # Out of turns but making progress: resume the same session (bounded) instead of

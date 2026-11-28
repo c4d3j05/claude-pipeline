@@ -108,6 +108,8 @@ def gather_status(cfg: Config, ledger: Ledger, logs_root: Path = Path("logs")) -
             "activity": _last_message(logs_root, d["slug"]) if d["state"] in ACTIVE_STATES else "",
         })
     return {
+        "node": cfg.pipeline_node,
+        "role": cfg.pipeline_role,
         "paused": ledger.is_paused(),
         "today_cost": ledger.today_cost(),
         "cap": cfg.daily_cap_usd,

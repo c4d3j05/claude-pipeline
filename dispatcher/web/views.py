@@ -86,6 +86,39 @@ def spend(results: dict[str, Result]) -> list[dict]:
     return rows
 
 
+def fleet(local_node: str, local: dict, nodes_res: Result) -> dict | None:
+    """The Pipeline tab across nodes: every ticket with its node (this node first), today's spend
+    per node and in total, and the nodes that could not be read. None when no other node is set."""
+    if not nodes_res.configured:
+        return None
+    here = local.get("node") or local_node
+    rows = [{**t, "node": here} for t in local.get("tasks") or []]
+    spend_rows = [{"node": here, "spent": local.get("today_cost"), "cap": local.get("cap"), "error": ""}]
+    remote = [(n, e) for n, e in ((nodes_res.data or {}).items() if nodes_res.ok else []) if n != here]
+    warnings = []
+    for name, entry in remote:
+        if entry.get("ok"):
+            d = entry["data"]
+            if d.get("node") == here:    # two machines with one name both win every claim race
+                warnings.append(f"{name} also calls itself '{here}': set a distinct PIPELINE_NODE on one of them")
+                continue
+            rows += [{**t, "node": name} for t in d.get("tasks") or []]
+            spend_rows.append({"node": name, "spent": d.get("today_cost"), "cap": d.get("cap"), "error": ""})
+        else:
+            spend_rows.append({"node": name, "spent": None, "cap": None, "error": entry.get("error") or "?"})
+    rows.sort(key=lambda t: t.get("updated_at") or "", reverse=True)
+    total = 0.0
+    for r in spend_rows:
+        try:
+            total += float(r["spent"])
+        except (TypeError, ValueError):
+            pass
+    reached = sum(1 for r in spend_rows if not r["error"])
+    error = "" if nodes_res.ok else nodes_res.error
+    return {"tasks": rows, "spend": spend_rows, "total": total, "error": error,
+            "reached": reached, "nodes": len(spend_rows), "warnings": warnings}
+
+
 def health(results: dict[str, Result]) -> list[dict]:
     """One line per service: up, paused, down or not configured, and what it is doing."""
     out = []

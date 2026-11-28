@@ -255,8 +255,8 @@ class _VK:
     def task_labels(self, t):
         return {"claude"}
 
-    def has_comment_prefix(self, *_):
-        return self.marker
+    def comments(self, *_):             # `marker`: another run's claim is on the ticket
+        return [{"id": 1, "comment": "<p>dispatched: node=other session=s pid=1 workspace=w</p>"}] if self.marker else []
 
 
 @pytest.mark.parametrize("state,marker,expected", [

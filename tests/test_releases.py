@@ -207,6 +207,7 @@ def test_a_ticket_branch_takes_the_moved_release_head(origin, tmp_path):
 class _Board:
     def __init__(self, ready, others=()):
         self.ready, self.others = ready, list(others)
+        self.posted: dict[int, list[dict]] = {}
 
     def board(self, *_):
         return [{"title": "Ready", "tasks": self.ready}, {"title": "In Progress", "tasks": self.others}]
@@ -219,6 +220,12 @@ class _Board:
 
     def has_comment_prefix(self, *_):
         return False
+
+    def comments(self, tid):            # the tracker's release-owner comment (nodes)
+        return self.posted.setdefault(tid, [])
+
+    def comment(self, tid, text):
+        self.comments(tid).append({"id": len(self.comments(tid)) + 1, "comment": f"<p>{text}</p>"})
 
     def task(self, tid):
         return next(t for t in self.ready + self.others if t["id"] == tid)

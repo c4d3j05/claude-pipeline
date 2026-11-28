@@ -90,6 +90,8 @@ def create_app(cfg: Config, sources: Sources | None = None,
         else:
             name = "board" if tab == "board" else tab
             ctx["res"] = src.get(name)
+            if tab == "pipeline" and ctx["res"].ok:
+                ctx["fleet"] = views.fleet(cfg.pipeline_node, ctx["res"].data, src.get("nodes"))
             if tab == "explorer" and ctx["res"].ok:
                 state = state if state in FINDING_FILTERS else "open"
                 rows, counts = views.findings(ctx["res"].data, state)

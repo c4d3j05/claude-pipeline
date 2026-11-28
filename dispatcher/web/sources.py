@@ -19,8 +19,11 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import requests
 
 from ..config import Config
 from ..dashboard import gather_status
@@ -34,6 +37,8 @@ log = get("web")
 
 SCHEMA = 1
 STATUS_TIMEOUT_SEC = 20
+NODE_TIMEOUT = (2, 3)       # connect, read seconds
+NODE_RETRY_SEC = 60
 CLIS = {"planner": "claude-planner", "explorer": "explorer"}
 
 
@@ -65,6 +70,41 @@ def read_pipeline(cfg: Config, ledger: Ledger, logs_root: Path = Path("logs")) -
         t["url"] = f"{root}/tasks/{t['task_id']}" if root else ""
     st["tasks"].sort(key=lambda t: t["updated_at"] or "", reverse=True)
     return st
+
+
+_node_failures: dict[str, tuple[float, str]] = {}      # url -> (when, error): a dead node is not retried at once
+
+
+def _read_node(url: str, get, timeout, clock) -> dict:
+    hit = _node_failures.get(url)
+    if hit and clock() - hit[0] < NODE_RETRY_SEC:
+        return {"ok": False, "error": hit[1], "data": None}
+    try:
+        r = get(f"{url}/api/pipeline.json", timeout=timeout)
+        if not r.ok:
+            raise ValueError(f"HTTP {r.status_code}")
+        body = r.json()
+        if not isinstance(body, dict) or not body.get("ok") or not isinstance(body.get("data"), dict):
+            raise ValueError(str((body or {}).get("error") if isinstance(body, dict) else "")
+                             or "no pipeline data in the answer")
+    except Exception as e:  # noqa: BLE001 - one unreachable node must not break the tab
+        err = (str(e) or e.__class__.__name__)[:200]
+        _node_failures[url] = (clock(), err)
+        return {"ok": False, "error": err, "data": None}
+    _node_failures.pop(url, None)
+    return {"ok": True, "error": "", "data": body["data"]}
+
+
+def read_nodes(cfg: Config, *, get=requests.get, timeout=NODE_TIMEOUT,
+               clock: Callable[[], float] = time.monotonic) -> dict:
+    """Other nodes' `/api/pipeline.json` (DASHBOARD_NODES): {name: {ok, error, data}}, read in
+    parallel. A node that cannot be read is an entry with an error, never an exception, and is not
+    asked again for NODE_RETRY_SEC."""
+    if not cfg.dashboard_nodes:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, len(cfg.dashboard_nodes))) as pool:
+        futs = {name: pool.submit(_read_node, url, get, timeout, clock) for name, url in cfg.dashboard_nodes}
+        return {name: f.result() for name, f in futs.items()}
 
 
 def read_board(cfg: Config, vk: Vikunja) -> dict:
@@ -115,12 +155,13 @@ class Sources:
     """The sources behind one TTL cache. The readers are injectable for tests."""
 
     NAMES = ("pipeline", "board", "planner", "explorer", "services")
+    EXTRA = ("nodes",)          # read on demand by the Pipeline tab; not part of the overview
 
     def __init__(self, cfg: Config, *, ttl: float | None = None, clock: Callable[[], float] = time.monotonic,
                  readers: dict[str, Callable[[], dict]] | None = None):
         self.cfg, self.ttl, self.clock = cfg, float(ttl if ttl is not None else cfg.dashboard_refresh_sec), clock
         self._cache: dict[str, tuple[float, Result]] = {}
-        self._locks = {n: threading.Lock() for n in self.NAMES}
+        self._locks = {n: threading.Lock() for n in (*self.NAMES, *self.EXTRA)}
         self._readers = readers if readers is not None else self._default_readers()
 
     def _default_readers(self) -> dict[str, Callable[[], dict] | None]:
@@ -141,10 +182,11 @@ class Sources:
             "explorer": (lambda: read_status("explorer", cfg.dashboard_explorer_dir))
             if cfg.dashboard_explorer_dir else None,
             "services": (lambda: read_services(list(cfg.dashboard_units))) if cfg.dashboard_units else None,
+            "nodes": (lambda: read_nodes(cfg)) if cfg.dashboard_nodes else None,
         }
 
     def get(self, name: str) -> Result:
-        if name not in self.NAMES:
+        if name not in (*self.NAMES, *self.EXTRA):
             raise KeyError(name)
         with self._locks[name]:                 # one read per source at a time; others wait for it
             hit = self._cache.get(name)
@@ -156,7 +198,7 @@ class Sources:
 
     def fresh(self, name: str) -> Result:
         """Read a source now, ignoring (and refreshing) the cache; for checks before an action."""
-        if name not in self.NAMES:
+        if name not in (*self.NAMES, *self.EXTRA):
             raise KeyError(name)
         with self._locks[name]:
             res = self._read(name)

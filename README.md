@@ -129,6 +129,7 @@ test run beyond removing credentials from it.
 | `prepare-repo` | Drop `worker-settings.json` + `CLAUDE.md` template into `TARGET_REPO_PATH`. |
 | `dashboard` | Terminal control panel: live worker status + edit config + pause/retry/cancel (`--once` for a one-shot text snapshot). |
 | `web` | Read-only web dashboard for the whole factory: pipeline, the Vikunja board, claude-planner and explorer. |
+| `release-owner` | `release-owner R-n [--set NODE \| --clear]`: show or repair the node that builds a release (see Several nodes). |
 | `tag` | One release-tag pass now (`RELEASE_TAGS`); `--dry-run` prints the tag, commit, batches and notes it would create. |
 
 ## Dashboard
@@ -251,6 +252,32 @@ with a merge commit, with `RELEASE_MERGE_TO_MAIN=true`. A release is then verifi
 UAT after it merges. A ticket PR into `main` (a DM ticket, a hotfix) is always a human's to merge.
 Unset, these settings are `false` (the code default); `.env.example` shows this deployment's values.
 
+## Several nodes
+
+Several machines can build from one Vikunja project. Each is a node: `PIPELINE_NODE` names it (default:
+the hostname) and `PIPELINE_ROLE` is `coordinator` (the default; run exactly one) or `worker`. They
+share nothing but Vikunja:
+
+- **Claim.** The `dispatched:` comment carries `node=<name>`. After posting it a node re-reads the
+  comments; the earliest wins and a loser deletes its own comment and builds nothing.
+- **One node per release.** The first node to claim a ticket of R-n posts `release-owner: node=<name>`
+  on R-n's tracker; other nodes skip R-n's tickets while it stands. If a node is gone, run
+  `claude-pipeline release-owner R-n --clear` (or `--set NODE`) and the next claimant takes over.
+- **Worker role.** Runs no release pass, tag pass or nightly, and claims only tickets with a `Release:`
+  line; hotfix and DM tickets stay on the coordinator. Do not enable the nightly timer on a worker
+  (`scripts/install.sh` skips it when `PIPELINE_ROLE=worker`).
+- **One coordinator.** Run exactly one (the dispatcher warns at start); two would both run release and
+  tag passes. A release's owner stays until `release-owner R-n --clear`, also when the owner is a
+  dead worker: nothing expires it.
+- **Caps.** `DAILY_CAP_USD` and `MAX_WORKERS` are per node.
+- **Dashboard.** On the coordinator set `DASHBOARD_NODES=name=http://host:8090,...`; the Pipeline tab
+  then adds each node's tickets (Node column), its spend today and the total, read from that node's
+  `/api/pipeline.json` (read in parallel, 2 s connect and 3 s read; an unreachable node is shown as such and not asked again for 60 s). Each node runs its own
+  `web` service. `/api/pipeline.json` and `dashboard --once` report `node` and `role`.
+
+Second VM: install the pipeline (target repo clone, ntree, Postgres, Redis, `~/.worker.env`), set
+`PIPELINE_NODE` and `PIPELINE_ROLE=worker` in its `.env`, then `scripts/install.sh`.
+
 ## Release tags
 
 With `RELEASE_TAGS=true` the target repo is tagged once every merged release is settled and checked:
@@ -303,6 +330,7 @@ dispatcher/        the daemon (poll, claim, prompt, worker, gate, review, PR, cl
   releases.py      release branches: Release lines, sync with main, repairs, the auto-merge guard
   tagging.py       release tags on commits explorer marks `explorer/batch-settled` (D17)
   cleanup.py       PR-close teardown + nightly maintenance
+  nodes.py         several nodes on one queue: claim race, release owner (comment protocol)
   daemon.py        the main loop and per-task pipeline
   dashboard.py     terminal dashboard data + controls (gather_status)
   web/             read-only web dashboard: sources (cache), views (alerts), app (FastAPI + HTMX)
