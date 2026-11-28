@@ -1,7 +1,9 @@
 # release-tags Specification
 
 ## Purpose
-TBD - created by archiving change release-tags. Update Purpose after archive.
+When and how the target repo is tagged: an annotated tag and GitHub Release on the newest commit
+explorer marked settled (every finding of the batch resolved or dismissed on UAT), named after the
+local date, once per settled batch and across lanes (RELEASE_TAGS, owner decisions 2026-11-24).
 
 ## Requirements
 

@@ -1,7 +1,9 @@
 # release-merge Specification
 
 ## Purpose
-TBD - created by archiving change release-merge-to-main. Update Purpose after archive.
+How a finished release reaches main: the pipeline merges the release PR itself once every ticket
+is done and the release head is green (RELEASE_MERGE_TO_MAIN, owner decision 2026-11-22), always
+with a merge commit, and a refused merge waits for the owner instead of being retried.
 
 ## Requirements
 

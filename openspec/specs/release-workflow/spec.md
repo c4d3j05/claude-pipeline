@@ -1,7 +1,8 @@
 # release-workflow Specification
 
 ## Purpose
-TBD - created by archiving change ticket-merge-method. Update Purpose after archive.
+How ticket PRs land on their release branch: the merge method the pipeline uses
+(RELEASE_TICKET_MERGE_METHOD), which must be one the repository allows.
 
 ## Requirements
 

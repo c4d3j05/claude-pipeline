@@ -1,7 +1,9 @@
 # web-dashboard Specification
 
 ## Purpose
-TBD - created by archiving change web-dashboard. Update Purpose after archive.
+The factory's web dashboard (`claude-pipeline web`): one page over the pipeline, planner and explorer
+status JSON files with tabs for tasks, findings, batches, services, lanes and settings. Read-only unless
+DASHBOARD_ACTIONS is on; no login, so it is bound to a trusted network. Secrets are never shown or changed.
 
 ## Requirements
 
