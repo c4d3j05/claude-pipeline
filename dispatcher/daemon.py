@@ -177,6 +177,8 @@ class Dispatcher:
         except Exception:
             log.exception("startup sync of deleted tickets failed")
         log.info("node %s, role %s", self.cfg.pipeline_node, self.cfg.pipeline_role)
+        if self.cfg.pipeline_role == "coordinator":
+            log.warning("role is coordinator: exactly one coordinator may run per project")
         log.info(
             "dispatcher up: project=%s view=%s max_workers=%s repo=%s",
             self.cfg.project_id, self.view_id, self.cfg.max_workers, self.cfg.repo_path,
@@ -343,6 +345,8 @@ class Dispatcher:
             if planned:
                 holding.append((t["id"], planned, target.branch if target else None))
             out.append(t)
+        in_ready = {t["id"] for t in self.vk.tasks_in_bucket(ready)}
+        self._owner_logged = {k: v for k, v in self._owner_logged.items() if k in in_ready}
         return out
 
     def _release_owner(self, release: str, board: list[dict]) -> str:
@@ -364,8 +368,10 @@ class Dispatcher:
 
     def _owned_elsewhere(self, tid: int, release: str, board: list[dict]) -> bool:
         owner = self._release_owner(release, board)
-        if owner in ("", self.cfg.pipeline_node):
-            return owner == ""
+        if owner == "":
+            return True
+        if owner == self.cfg.pipeline_node:
+            return False
         if self._owner_logged.get(tid) != owner:
             self._owner_logged[tid] = owner
             log.info("task %s: release %s is built by node %s; not claiming", tid, release, owner)
@@ -415,12 +421,28 @@ class Dispatcher:
         tid = task["id"]
         title = task.get("title", f"task-{tid}")
         slug = task_slug(tid, title)
-        # Claim: move + marker comment (guards against re-claim).
-        self.move(tid, "in_progress")
-        self.comment(tid, nodes.claim_line(self.cfg.pipeline_node, slug, os.getpid()))
-        if not nodes.resolve_claim(self.vk, tid, self.cfg.pipeline_node):
-            log.info("task %s claimed by another node first; withdrawing", tid)
-            return
+        me = self.cfg.pipeline_node
+        if self.ledger.get(tid) is not None:
+            # A human re-queued a ticket this node built before: no race, whatever node name the
+            # old comments carry (the node may have been renamed).
+            self.move(tid, "in_progress")
+            self.comment(tid, nodes.claim_line(me, slug, os.getpid()))
+        else:
+            # Settle the claim first; the bucket moves only for the winner.
+            try:
+                self.vk.comment(tid, f"<p>{nodes.claim_line(me, slug, os.getpid())}</p>")
+                outcome = nodes.resolve_claim(self.vk, tid, me)
+            except Exception as e:  # noqa: BLE001
+                log.warning("task %s: could not settle the claim (%s); left in Ready", tid, e)
+                nodes.withdraw(self.vk, tid, me)
+                return
+            if outcome == nodes.UNKNOWN:
+                log.warning("task %s: no claim comment visible after posting; left in Ready", tid)
+                return
+            if outcome == nodes.LOST:
+                log.info("task %s claimed by another node first; withdrawing", tid)
+                return
+            self.move(tid, "in_progress")
         self.ledger.upsert_claim(tid, slug, slug)
         self._remember_thread(task)
         log.info("claimed task %s -> %s", tid, slug)

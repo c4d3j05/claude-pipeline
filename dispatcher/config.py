@@ -207,8 +207,11 @@ def load(env_file: str | None = ".env") -> Config:
     role = _str(src, "PIPELINE_ROLE", "coordinator").lower()
     if role not in ROLES:
         raise ConfigError(f"PIPELINE_ROLE must be one of {', '.join(ROLES)} (got {role!r})")
+    node = _str(src, "PIPELINE_NODE") or socket.gethostname()
+    if any(ch.isspace() for ch in node):
+        raise ConfigError(f"PIPELINE_NODE must not contain whitespace (got {node!r})")
     return Config(
-        pipeline_node=_str(src, "PIPELINE_NODE") or socket.gethostname(),
+        pipeline_node=node,
         pipeline_role=role,
         dashboard_nodes=_nodes(_str(src, "DASHBOARD_NODES")),
         vikunja_url=_str(src, "VIKUNJA_URL").rstrip("/"),

@@ -10,6 +10,11 @@ from dispatcher import nodes
 from .test_gaps import _cfg
 
 
+@pytest.fixture(autouse=True)
+def _no_pause(monkeypatch):
+    monkeypatch.setattr(nodes, "_pause", lambda s: None)
+
+
 def _c(cid, text, html=True):
     return {"id": cid, "comment": f"<p>{text}</p>" if html else text}
 
@@ -130,11 +135,16 @@ def _node(tmp_path, vk, **env):
     return d
 
 
+def slack_said(d):
+    return d._said
+
+
 def _claim(d, task, moves=None):
     submitted = []
     d.move = lambda tid, bucket: (moves if moves is not None else []).append((tid, bucket))
     d.pool = type("P", (), {"submit": lambda self, *a, **k: submitted.append(a)})()
-    d.slack = type("S", (), {"__getattr__": lambda self, n: (lambda *a, **k: None)})()
+    d._said = []
+    d._say = lambda tid, text, **k: d._said.append(text)
     d._remember_thread = lambda t: None
     d.claim_and_dispatch(task)
     return submitted
@@ -148,6 +158,7 @@ def test_claim_without_a_rival_dispatches_as_today(tmp_path):
     body = vk.comments(7)[0]["comment"]
     assert "dispatched: node=vm1 session=pending pid=" in body
     assert d.ledger.get(7) is not None and moves == [(7, "in_progress")] and not vk.deleted
+    assert slack_said(d)
 
 
 def test_claim_race_lost_withdraws_without_dispatching(tmp_path):
@@ -159,7 +170,7 @@ def test_claim_race_lost_withdraws_without_dispatching(tmp_path):
     assert vk.deleted == [(7, 101)]                      # our own comment, not the winner's
     assert [c["id"] for c in vk.comments(7)] == [50]
     assert d.ledger.get(7) is None
-    assert moves == [(7, "in_progress")]                 # the bucket is not moved back
+    assert moves == []                                   # the bucket is never touched
 
 
 def test_claim_race_won_against_a_later_rival(tmp_path):
@@ -314,7 +325,7 @@ def test_nodes_reader_merges_a_reachable_and_an_unreachable_node(tmp_path):
     cfg = _cfg(tmp_path, DASHBOARD_NODES="vm2=http://h2:8090,vm3=http://h3:8090,vm4=http://h4:8090")
 
     def get(url, timeout):
-        assert timeout == 5
+        assert timeout == (2, 3)
         if "h2" in url:
             assert url == "http://h2:8090/api/pipeline.json"
             return _Resp({"source": "pipeline", "ok": True, "data": _remote(31, 3.5)})
@@ -354,3 +365,111 @@ def test_pipeline_tab_shows_nodes_spend_total_and_unreachable_rows(tmp_path):
 def test_pipeline_tab_is_unchanged_without_dashboard_nodes(tmp_path):
     html = _page(_cfg(tmp_path), None)
     assert "<th>Node</th>" not in html and "Total" not in html and "task-7-export" in html
+
+
+# --- review fixes: claim ordering, confirmation read, re-queue, nodes reader ---------------------------
+def test_a_failed_post_leaves_the_ticket_in_ready(tmp_path):
+    vk = FakeVK([_t(7)])
+    vk.comment = lambda tid, text: (_ for _ in ()).throw(RuntimeError("500"))
+    d = _node(tmp_path, vk)
+    moves = []
+    assert _claim(d, vk.ready[0], moves) == []
+    assert moves == [] and d.ledger.get(7) is None and d._said == []
+
+
+def test_an_empty_reread_is_not_a_loss_and_is_retried(tmp_path):
+    vk = FakeVK([_t(7)])
+    vk.comments = lambda tid: []                  # stale read: nothing visible
+    d = _node(tmp_path, vk)
+    moves = []
+    assert _claim(d, vk.ready[0], moves) == []
+    assert moves == [] and d.ledger.get(7) is None and d._said == []
+
+
+def test_a_win_moves_the_ticket_only_after_the_claim_is_settled(tmp_path):
+    vk = FakeVK([_t(7)])
+    d = _node(tmp_path, vk)
+    order = []
+    orig = vk.comments
+    vk.comments = lambda tid: order.append("read") or orig(tid)
+    assert len(_claim(d, vk.ready[0], order)) == 1
+    assert order[-1] == (7, "in_progress") and "read" in order[:-1]
+
+
+def test_a_lower_id_that_appears_on_the_confirming_read_wins(tmp_path):
+    vk = FakeVK([_t(7)])
+    orig = vk.comments
+    reads = []
+
+    def comments(tid):
+        reads.append(1)
+        if len(reads) == 2:                        # visible only on the second read, lower id
+            vk.store.setdefault(tid, []).append(_c(5, "dispatched: node=vm2 session=pending pid=9"))
+        return orig(tid)
+
+    vk.comments = comments
+    d = _node(tmp_path, vk)
+    moves = []
+    assert _claim(d, vk.ready[0], moves) == [] and moves == []
+    assert vk.deleted and d.ledger.get(7) is None
+
+
+def test_the_earliest_is_by_id_not_by_list_order():
+    cs = [_c(200, "dispatched: node=b"), _c(100, "dispatched: node=a")]
+    assert nodes.earliest(cs, nodes.DISPATCHED)["id"] == 100
+
+
+def test_requeue_after_a_node_rename_skips_the_race(tmp_path):
+    vk = FakeVK([_t(7)])
+    vk.seed(7, 3, "dispatched: node=old-name session=x pid=1 workspace=w")
+    d = _node(tmp_path, vk)
+    d.ledger.upsert_claim(7, "task-7-t", "task-7-t")
+    d.ledger.update(7, state="blocked")
+    moves = []
+    assert len(_claim(d, vk.ready[0], moves)) == 1
+    assert moves == [(7, "in_progress")] and not vk.deleted
+
+
+def test_a_dead_node_is_read_in_parallel_and_not_retried_at_once(tmp_path):
+    import time as _time
+
+    from dispatcher.web import sources
+
+    sources._node_failures.clear()
+    cfg = _cfg(tmp_path, DASHBOARD_NODES="a=http://a:1,b=http://b:1")
+    calls = []
+
+    def get(url, timeout):
+        calls.append(url)
+        if "a:1" in url:
+            raise ConnectionError("refused")
+        _time.sleep(0.3)
+        return _Resp({"ok": True, "data": _remote(1, 1.0)})
+
+    t0 = _time.monotonic()
+    out = sources.read_nodes(cfg, get=get)
+    assert _time.monotonic() - t0 < 0.55 and not out["a"]["ok"] and out["b"]["ok"]
+    sources.read_nodes(cfg, get=get)
+    assert sum("a:1" in u for u in calls) == 1                # the failure is cached
+    sources._node_failures.clear()
+
+
+def test_fleet_dedupes_sorts_and_counts_reachable_nodes():
+    from dispatcher.web.sources import Result
+    from dispatcher.web.views import fleet
+
+    local = {"node": "vm1", "today_cost": 1.0, "cap": 50.0, "tasks": [
+        {"task_id": 1, "updated_at": "2026-01-01T00:00:00"}]}
+    res = Result("nodes", data={
+        "vm1": {"ok": True, "error": "", "data": {**_remote(9, 5.0), "node": "vm1"}},
+        "vm2": {"ok": True, "error": "", "data": {**_remote(2, 2.0),
+                "tasks": [{"task_id": 2, "updated_at": "2026-02-01T00:00:00"}]}},
+        "vm3": {"ok": False, "error": "refused", "data": None}})
+    f = fleet("vm1", local, res)
+    assert [t["task_id"] for t in f["tasks"]] == [2, 1]
+    assert f["total"] == 3.0 and (f["reached"], f["nodes"]) == (2, 3)
+
+
+def test_node_names_with_whitespace_are_rejected(tmp_path):
+    with pytest.raises(cfgmod.ConfigError):
+        _cfg(tmp_path, PIPELINE_NODE="my node")

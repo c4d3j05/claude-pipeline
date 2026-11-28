@@ -7,7 +7,9 @@ Pure functions over Vikunja comment dicts (`{"id", "comment"}`); no network here
 
 from __future__ import annotations
 
+import contextlib
 import re
+import time
 
 from .prompt import _strip_html
 
@@ -58,16 +60,39 @@ def named(comments: list[dict]) -> list[dict]:
     return [c for c in comments if node_of(c)]
 
 
-def resolve_claim(vk, task_id: int, node: str) -> bool:
-    """After posting our `dispatched:` comment: True if we hold the claim, else withdraw (delete
-    our own comment, the latest one of ours) and return False. Raises only what Vikunja raises."""
-    cs = vk.comments(task_id)
-    if win(named(cs), DISPATCHED, node):
-        return True
-    mine = [c for c in with_prefix(named(cs), DISPATCHED) if node_of(c) == node]
-    if mine:
-        vk.delete_comment(task_id, max(mine, key=lambda c: c.get("id", 0))["id"])
-    return False
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+WON, LOST, UNKNOWN = "won", "lost", "unknown"
+
+
+def withdraw(vk, task_id: int, node: str) -> None:
+    """Delete our own newest `dispatched:` comment, if it is there. Never raises."""
+    with contextlib.suppress(Exception):     # best effort; a stray comment is repaired by hand
+        mine = [c for c in with_prefix(named(vk.comments(task_id)), DISPATCHED)
+                if node_of(c) == node]
+        if mine:
+            vk.delete_comment(task_id, max(mine, key=lambda c: c.get("id", 0))["id"])
+
+
+def resolve_claim(vk, task_id: int, node: str, sleep=None) -> str:
+    """After posting our `dispatched:` comment: WON if ours is the lowest id, LOST if another
+    node's is (our comment is withdrawn), UNKNOWN if no named claim is visible at all (a stale
+    read; withdrawn too, the caller retries next poll). The win is confirmed by a second read
+    after a pause: an id can be allocated before it is visible. Raises what Vikunja raises."""
+    cs = named(vk.comments(task_id))
+    if not with_prefix(cs, DISPATCHED):
+        withdraw(vk, task_id, node)
+        return UNKNOWN
+    if not win(cs, DISPATCHED, node):
+        withdraw(vk, task_id, node)
+        return LOST
+    (sleep or _pause)(1)
+    if not win(named(vk.comments(task_id)), DISPATCHED, node):
+        withdraw(vk, task_id, node)
+        return LOST
+    return WON
 
 
 def release_owner(vk, tracker_id: int, node: str) -> str:
