@@ -266,10 +266,13 @@ share nothing but Vikunja:
 - **Worker role.** Runs no release pass, tag pass or nightly, and claims only tickets with a `Release:`
   line; hotfix and DM tickets stay on the coordinator. Do not enable the nightly timer on a worker
   (`scripts/install.sh` skips it when `PIPELINE_ROLE=worker`).
+- **One coordinator.** Run exactly one (the dispatcher warns at start); two would both run release and
+  tag passes. A release's owner stays until `release-owner R-n --clear`, also when the owner is a
+  dead worker: nothing expires it.
 - **Caps.** `DAILY_CAP_USD` and `MAX_WORKERS` are per node.
 - **Dashboard.** On the coordinator set `DASHBOARD_NODES=name=http://host:8090,...`; the Pipeline tab
   then adds each node's tickets (Node column), its spend today and the total, read from that node's
-  `/api/pipeline.json` (5 s timeout; an unreachable node is shown as such). Each node runs its own
+  `/api/pipeline.json` (read in parallel, 2 s connect and 3 s read; an unreachable node is shown as such and not asked again for 60 s). Each node runs its own
   `web` service. `/api/pipeline.json` and `dashboard --once` report `node` and `role`.
 
 Second VM: install the pipeline (target repo clone, ntree, Postgres, Redis, `~/.worker.env`), set

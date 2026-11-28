@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,7 +37,8 @@ log = get("web")
 
 SCHEMA = 1
 STATUS_TIMEOUT_SEC = 20
-NODE_TIMEOUT_SEC = 5
+NODE_TIMEOUT = (2, 3)       # connect, read seconds
+NODE_RETRY_SEC = 60
 CLIS = {"planner": "claude-planner", "explorer": "explorer"}
 
 
@@ -70,25 +72,39 @@ def read_pipeline(cfg: Config, ledger: Ledger, logs_root: Path = Path("logs")) -
     return st
 
 
-def read_nodes(cfg: Config, *, get=requests.get, timeout: float = NODE_TIMEOUT_SEC) -> dict:
-    """Other nodes' `/api/pipeline.json` (DASHBOARD_NODES): {name: {ok, error, data}}. A node that
-    cannot be read is an entry with an error, never an exception."""
-    out: dict[str, dict] = {}
-    for name, url in cfg.dashboard_nodes:
-        entry = {"ok": False, "error": "", "data": None}
-        try:
-            r = get(f"{url}/api/pipeline.json", timeout=timeout)
-            if not r.ok:
-                raise ValueError(f"HTTP {r.status_code}")
-            body = r.json()
-            if not isinstance(body, dict) or not body.get("ok") or not isinstance(body.get("data"), dict):
-                raise ValueError(str((body or {}).get("error") if isinstance(body, dict) else "")
-                                 or "no pipeline data in the answer")
-            entry.update(ok=True, data=body["data"])
-        except Exception as e:  # noqa: BLE001 - one unreachable node must not break the tab
-            entry["error"] = (str(e) or e.__class__.__name__)[:200]
-        out[name] = entry
-    return out
+_node_failures: dict[str, tuple[float, str]] = {}      # url -> (when, error): a dead node is not retried at once
+
+
+def _read_node(url: str, get, timeout, clock) -> dict:
+    hit = _node_failures.get(url)
+    if hit and clock() - hit[0] < NODE_RETRY_SEC:
+        return {"ok": False, "error": hit[1], "data": None}
+    try:
+        r = get(f"{url}/api/pipeline.json", timeout=timeout)
+        if not r.ok:
+            raise ValueError(f"HTTP {r.status_code}")
+        body = r.json()
+        if not isinstance(body, dict) or not body.get("ok") or not isinstance(body.get("data"), dict):
+            raise ValueError(str((body or {}).get("error") if isinstance(body, dict) else "")
+                             or "no pipeline data in the answer")
+    except Exception as e:  # noqa: BLE001 - one unreachable node must not break the tab
+        err = (str(e) or e.__class__.__name__)[:200]
+        _node_failures[url] = (clock(), err)
+        return {"ok": False, "error": err, "data": None}
+    _node_failures.pop(url, None)
+    return {"ok": True, "error": "", "data": body["data"]}
+
+
+def read_nodes(cfg: Config, *, get=requests.get, timeout=NODE_TIMEOUT,
+               clock: Callable[[], float] = time.monotonic) -> dict:
+    """Other nodes' `/api/pipeline.json` (DASHBOARD_NODES): {name: {ok, error, data}}, read in
+    parallel. A node that cannot be read is an entry with an error, never an exception, and is not
+    asked again for NODE_RETRY_SEC."""
+    if not cfg.dashboard_nodes:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, len(cfg.dashboard_nodes))) as pool:
+        futs = {name: pool.submit(_read_node, url, get, timeout, clock) for name, url in cfg.dashboard_nodes}
+        return {name: f.result() for name, f in futs.items()}
 
 
 def read_board(cfg: Config, vk: Vikunja) -> dict:

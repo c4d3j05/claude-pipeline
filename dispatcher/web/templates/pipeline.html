@@ -35,7 +35,7 @@
     {% else %}<tr><td>{{ n.node }}</td><td class="mono">{{ n.spent|money }}</td><td class="mono">{{ n.cap|money }}</td></tr>{% endif %}
     {% endfor %}
     {% if fleet.error %}<tr class="muted"><td colspan="3">other nodes could not be read: {{ fleet.error }}</td></tr>{% endif %}
-    <tr><td><strong>Total</strong></td><td class="mono"><strong>{{ fleet.total|money }}</strong></td><td></td></tr>
+    <tr><td><strong>Total</strong></td><td class="mono"><strong>{{ fleet.total|money }}</strong></td><td class="muted small">{% if fleet.reached < fleet.nodes %}{{ fleet.reached }} of {{ fleet.nodes }} nodes{% endif %}</td></tr>
     </tbody>
   </table>
 </section>
