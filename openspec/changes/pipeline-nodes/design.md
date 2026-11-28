@@ -32,13 +32,18 @@ Dashboard settings allow-list: not added (role changes need a restart and a judg
   dispatching. Do not move the bucket back (the winner holds it).
 - `_release_owner(release, board)`: tracker via `releases.trackers(board)`; no tracker → return own node (log once).
   `cs = vk.comments(tracker id)`; `e = nodes.earliest(cs, OWNER)`; if e → `nodes.node_of(e)`. Else post
-  `owner_line`, re-read, if `win` → own node, else delete own comment and return the winner. Cache per tick.
+  `owner_line`, re-read, if `win` → pause 1 s and re-read; still winning → own node, else delete own comment and
+  return the earliest owner. No owner comment visible after our post → `""` (unknown; nothing claimed, not
+  cached). No tracker: a worker returns `""` (skips the release), the coordinator builds it; both log once per
+  release per process.
 - The session comment at daemon.py:816 also carries `node=`.
 
 ## 4. CLI (`__main__.py`)
 
 `claude-pipeline release-owner R-n [--set NODE | --clear]`: prints the current owner comment; `--clear` deletes
 every `release-owner:` comment on the tracker; `--set` clears then posts `owner_line(NODE)`.
+`claude-pipeline release-claim <task-id> [--clear]` lists (comment id, node, pid, workspace) or deletes
+(`nodes.clear_claims`) the `dispatched:` comments of a ticket: the fix for a workspace on a dead node.
 `claude-pipeline status --json` (existing) and `/api/pipeline.json` include `node` and `role`.
 
 ## 5. Dashboard (`web/sources.py`, `web/views.py`, `templates/pipeline.html`)
@@ -51,7 +56,9 @@ total, and a muted "node X unreachable: <error>" row when a node fails. Hidden w
 ## 6. Install
 
 `scripts/install.sh` and `.env.example`: `PIPELINE_ROLE`, `PIPELINE_NODE`, `DASHBOARD_NODES` documented; the
-worker's install skips the nightly timer when `PIPELINE_ROLE=worker`. README section "Several nodes".
+worker runs the nightly too (it only touches the node's own ledger and workspaces); its Slack summary is
+prefixed `node <name>: ` when the role is worker or `DASHBOARD_NODES` is set. `ReleaseGit.sync` retries the
+push up to 3 times when it fails because the release branch moved. README section "Several nodes".
 
 ## 7. Tests (`tests/test_nodes.py`)
 

@@ -7,7 +7,7 @@ PIPELINE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UV="$(command -v uv)" || { echo "uv not found on PATH" >&2; exit 1; }
 mkdir -p "$PIPELINE_DIR/logs"
 
-# A worker node (PIPELINE_ROLE=worker, from the environment or .env) runs no nightly job.
+# The node role (PIPELINE_ROLE, from the environment or .env) is only reported; every role runs the nightly.
 ROLE="${PIPELINE_ROLE:-$(sed -n 's/^PIPELINE_ROLE=//p' "$PIPELINE_DIR/.env" 2>/dev/null | tail -n1 | tr -d "\"' ")}"
 ROLE="${ROLE:-coordinator}"
 echo "node role: $ROLE"
@@ -24,7 +24,6 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   DAEMON_PATH="$HOME/.pyenv/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"
   mkdir -p "$AGENTS"
   for name in dispatcher nightly; do
-    if [[ "$ROLE" == "worker" && "$name" == "nightly" ]]; then continue; fi
     dst="$AGENTS/ee.ignify.claude-pipeline.$name.plist"
     render "$PIPELINE_DIR/launchd/ee.ignify.claude-pipeline.$name.plist" "$dst" "$DAEMON_PATH"
     launchctl unload "$dst" 2>/dev/null || true
@@ -48,13 +47,7 @@ else
   cp "$PIPELINE_DIR/systemd/claude-pipeline-nightly.timer" "$UNITS/"
   echo "wrote $UNITS/claude-pipeline-nightly.timer"
   systemctl --user daemon-reload
-  if [[ "$ROLE" == "worker" ]]; then
-    systemctl --user enable --now claude-pipeline-dispatcher.service
-    systemctl --user disable --now claude-pipeline-nightly.timer 2>/dev/null || true
-    echo "worker node: the nightly timer is not enabled"
-  else
-    systemctl --user enable --now claude-pipeline-dispatcher.service claude-pipeline-nightly.timer
-  fi
+  systemctl --user enable --now claude-pipeline-dispatcher.service claude-pipeline-nightly.timer
   echo
   if [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]]; then
     echo "NOTE: user services stop when you log out. To keep the dispatcher running:"

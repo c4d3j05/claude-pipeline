@@ -194,30 +194,41 @@ class ReleaseGit:
         return self.fetch(branch)
 
     def sync(self, branch: str) -> Sync:
-        """Merge origin/<base> into the release branch and push. Never squashes."""
+        """Merge origin/<base> into the release branch and push. Never squashes. A push that
+        fails (the branch moved under us) is retried from the fetch, up to 3 attempts."""
+        attempts = 3
+        for attempt in range(1, attempts + 1):
+            res, push_failed = self._sync_once(branch)
+            if not push_failed or attempt == attempts:
+                return res
+            log.info("release branch %s moved under us; retrying", branch)
+        raise AssertionError("unreachable")
+
+    def _sync_once(self, branch: str) -> tuple[Sync, bool]:
+        """One attempt: the result, and whether only the push failed (worth retrying)."""
         if not self.ensure(branch) or not self.fetch(self.base, branch):
-            return Sync(False, [], "could not fetch or create the release branch")
+            return Sync(False, [], "could not fetch or create the release branch"), False
         if self.is_ancestor(f"origin/{self.base}", f"origin/{branch}"):
-            return Sync(True, [])
+            return Sync(True, []), False
         wt = self.scratch / branch.replace("/", "-")
         shutil.rmtree(wt, ignore_errors=True)
         self._git("worktree", "prune")
         add = self._git("worktree", "add", "--detach", str(wt), f"origin/{branch}")
         if add.returncode != 0:
-            return Sync(False, [], f"worktree add failed: {add.stderr.strip()[-200:]}")
+            return Sync(False, [], f"worktree add failed: {add.stderr.strip()[-200:]}"), False
         try:
             m = self._git("merge", "--no-ff", "--no-edit", "-m", f"Merge {self.base} into {branch}",
                           f"origin/{self.base}", cwd=wt)
             if m.returncode != 0:
                 files = self._git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
                 self._git("merge", "--abort", cwd=wt)
-                return Sync(False, files or ["(see the merge output)"], m.stdout.strip()[-300:])
+                return Sync(False, files or ["(see the merge output)"], m.stdout.strip()[-300:]), False
             p = self._git("push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", cwd=wt, creds=True)
             if p.returncode != 0:
-                return Sync(False, [], f"push failed: {p.stderr.strip()[-200:]}")
+                return Sync(False, [], f"push failed: {p.stderr.strip()[-200:]}"), True
             self.fetch(branch)
             log.info("merged %s into %s", self.base, branch)
-            return Sync(True, [], merged=True)
+            return Sync(True, [], merged=True), False
         finally:
             self._git("worktree", "remove", "--force", str(wt))
 

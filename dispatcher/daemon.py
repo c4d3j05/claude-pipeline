@@ -124,6 +124,7 @@ class Dispatcher:
         self._last_tag_pass = float("-inf")
         self._tag_pass_running = threading.Event()
         self._owner_cache: dict[str, str] = {}            # release -> owning node (this tick)
+        self._no_tracker_logged: set[str] = set()         # releases already logged as tracker-less
         self._owner_logged: dict[int, str] = {}           # task -> owner it was last skipped for
 
     # --- bucket / label resolution --------------------------------------
@@ -355,7 +356,15 @@ class Dispatcher:
         if release not in self._owner_cache:
             tracker = releases.trackers(board).get(release)
             if tracker is None:
-                log.info("release %s has no tracker; building it on node %s", release, me)
+                worker = self.cfg.pipeline_role == "worker"
+                if release not in self._no_tracker_logged:
+                    self._no_tracker_logged.add(release)
+                    if worker:
+                        log.info("release %s has no tracker; a worker leaves it to the coordinator", release)
+                    else:
+                        log.info("release %s has no tracker; building it on node %s", release, me)
+                if worker:
+                    return ""            # unknown: skipped (owned elsewhere), not cached
                 owner = me
             else:
                 try:
