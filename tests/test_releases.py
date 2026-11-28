@@ -567,3 +567,23 @@ def test_the_release_head_is_tested_once_per_commit(tmp_path, monkeypatch, origi
     monkeypatch.setattr(dmod, "run_tests", lambda *a: gates.append(1) or (True, ""))
     assert d._release_head_green("R-4", "release/r-4") == (True, "ok")
     assert d._release_head_green("R-4", "release/r-4")[0] and gates == [1] and runs == [["python", "manage.py", "check"]]
+
+
+def test_a_merged_release_with_no_merge_sha_has_no_empty_sha_in_the_comment(tmp_path, monkeypatch):
+    for n, oid in enumerate((None, "")):
+        tmp = tmp_path / str(n)
+        tmp.mkdir()
+        prs = [{"state": "MERGED", "headRefName": "release/r-4", "baseRefName": "main",
+                "url": "https://gh/pr/9", "mergeCommit": {"oid": oid}}]
+        d, ev = _release_dispatcher(tmp, monkeypatch, [{"id": 1, "done": True}], [_t(1, "Fix A", DESC)], prs)
+        d.release_pass()
+        assert (900, "merged: into main (https://gh/pr/9)") in ev["comments"]
+
+
+def test_a_closed_ticket_pr_with_a_null_merge_oid_does_not_crash_cleanup(tmp_path, monkeypatch):
+    led = Ledger(tmp_path / "l.db")
+    _pr_open_row(led)
+    pr = {"number": 2, "state": "MERGED", "headRefName": "task-7-x", "baseRefName": "release/r-4",
+          "url": "https://gh/pr/2", "mergeCommit": {"oid": None}}
+    vk, _nt = _run_cleanup(monkeypatch, tmp_path, led, [pr])
+    assert any(c[2] == "<p>merged (https://gh/pr/2)</p>" for c in vk.calls if c[0] == "comment")

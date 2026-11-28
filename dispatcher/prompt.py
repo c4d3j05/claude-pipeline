@@ -27,6 +27,9 @@ def task_slug(task_id: int, title: str) -> str:
 
 
 _SOURCE_LINE = re.compile(r"^source:\s", re.IGNORECASE)
+# A planner trailer line (`Release: R-4 · branch ...`, `Touches: a, b`): an unbulleted `Key: value`.
+_TRAILER_LINE = re.compile(r"^[A-Za-z][A-Za-z ]{0,19}:\s+\S")
+_CHECKBOX = re.compile(r"^\[[ xX]\]\s*")
 
 
 def _mark_headings(text: str) -> str:
@@ -40,14 +43,15 @@ def acceptance_criteria(description_html: str) -> list[str]:
     """Best-effort pull of the Definition of Done / acceptance checklist items.
 
     The section runs from its heading to the next heading (HTML `<hN>` or Markdown `#`), a short
-    line ending in a colon (older hand-written tasks), or a `Source:` provenance line (written by
+    line ending in a colon (older hand-written tasks), or a trailer line (`Release:`, `Source:`, `Touches:`, any unbulleted `Key: value`; written by
     claude-planner after the checklist). Anything after that is not a criterion.
     """
     text = _strip_html(_mark_headings(description_html))
-    lines = [ln.strip("-• \t") for ln in text.splitlines()]
+    raw = [r.strip() for r in text.splitlines()]
+    lines = [ln.strip("-• \t") for ln in raw]
     items: list[str] = []
     capture = False
-    for ln in lines:
+    for ln, r in zip(lines, raw):
         low = ln.lower()
         if not capture and any(h in low for h in ("definition of done", "acceptance criteria")):
             capture = True
@@ -55,12 +59,13 @@ def acceptance_criteria(description_html: str) -> list[str]:
         if capture:
             if not ln:
                 continue
-            if ln.startswith("#") or _SOURCE_LINE.match(ln):
+            bulleted = r[:1] in "-•"
+            if ln.startswith("#") or _SOURCE_LINE.match(ln) or (not bulleted and _TRAILER_LINE.match(ln)):
                 break
             if ln.endswith(":") and len(ln) < 40:  # a short heading-like line ends the section
                 break
             items.append(ln)
-    return [i for i in items if i]
+    return [c for c in (_CHECKBOX.sub("", i).strip() for i in items) if c]
 
 
 PREAMBLE = """\

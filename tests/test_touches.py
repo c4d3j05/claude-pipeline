@@ -27,7 +27,7 @@ def test_no_touches_line_means_nothing_planned():
 
 
 def test_the_touches_line_is_not_an_acceptance_criterion():
-    assert acceptance_criteria(DONE + "Touches: a.py") == ["[ ] saving works"]
+    assert acceptance_criteria(DONE + "Touches: a.py") == ["saving works"]
 
 
 def test_touches_round_trip_and_bad_data(tmp_path):

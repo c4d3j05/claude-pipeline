@@ -247,6 +247,12 @@ class Ledger:
                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
             self.conn.commit()
 
+    def delete_meta_prefix(self, prefix: str) -> None:
+        with self._lock:
+            self.conn.execute("DELETE FROM meta WHERE key LIKE ? ESCAPE '\\'",
+                              (prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",))
+            self.conn.commit()
+
     def request_cancel(self, task_id: int) -> None:
         self.update(task_id, cancel_requested=1)
 

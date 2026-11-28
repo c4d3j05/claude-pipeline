@@ -13,7 +13,7 @@ from .db import Ledger
 from .log import get
 from .notify import Slack
 from .ntree import Ntree
-from .pr import open_pr_files, open_worker_prs
+from .pr import merge_sha, open_pr_files, open_worker_prs
 from .procenv import clean_env
 
 log = get("cleanup")
@@ -165,11 +165,14 @@ def process_closed_prs(cfg: Config, ledger: Ledger, ntree: Ntree, vikunja, bucke
         target = buckets["done"] if merged else buckets["blocked"]
         try:
             vikunja.move_task(cfg.project_id, target["project_view_id"], target["id"], task_id)
-            mc = pr.get("mergeCommit")
-            sha = (mc.get("oid", "")[:9] if isinstance(mc, dict) else "")
+            sha = (merge_sha(pr) or "")[:9]
             into = pr.get("baseRefName") or ""
-            note = (f"merged: {sha}".strip() + (f" into {into}" if sha and into and into != cfg.base_branch else "")
-                    if merged else "closed without merge")
+            if not merged:
+                note = "closed without merge"
+            else:
+                note = f"merged: {sha}" if sha else "merged"
+                if sha and into and into != cfg.base_branch:
+                    note += f" into {into}"
             vikunja.comment(task_id, f"<p>{note} ({pr.get('url')})</p>")
         except Exception as e:  # noqa: BLE001
             log.warning("vikunja update on close failed for task %s: %s", task_id, e)

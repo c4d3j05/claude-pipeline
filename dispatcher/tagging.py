@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .log import get
+from .pr import merge_sha
 from .procenv import clean_env
 from .releases import BATCH_LINE, IDENTITY
 
@@ -252,8 +253,7 @@ class Tagger:
             return None, why
         out = []
         for pr in prs:
-            mc = pr.get("mergeCommit")
-            merge = mc.get("oid") if isinstance(mc, dict) else None
+            merge = merge_sha(pr)
             m = BATCH_LINE.search(pr.get("body") or "")
             if not merge or merge not in index or not m:
                 continue
@@ -337,6 +337,11 @@ class Tagger:
         if self.ledger is not None:
             self.ledger.set_meta(key, dt.datetime.now().isoformat(timespec="seconds"))
 
+    def _clear_alerts(self) -> None:
+        """A pass that did not fail: the earlier alerts are stale, and a later failure may alert again."""
+        if self.ledger is not None:
+            self.ledger.delete_meta_prefix(ALERT_KEY.split("{")[0])
+
     def _pending(self) -> Plan | None:
         if self.ledger is None:
             return None
@@ -367,6 +372,7 @@ class Tagger:
             self._alert_once(p.sha, err)
             return Outcome(p, error=err)
         self._set_pending(None)
+        self._clear_alerts()
         log.info("tagged %s on %s (%s)", p.name, p.sha[:9], ", ".join(p.batches))
         if self.slack is not None:
             self.slack.post(f":label: Tagged {p.name} on {p.sha[:9]}: {labels(p.batches, p.lanes)} settled"
@@ -389,6 +395,8 @@ class Tagger:
                 self._alert_once("", err)
             return Outcome(None, error=err)
         if p is None:
+            if not dry_run:
+                self._clear_alerts()
             return Outcome(None, blockers=blockers)
         if dry_run:
             return Outcome(p)

@@ -103,7 +103,8 @@ ALLOWED: dict[str, tuple[Setting, ...]] = {
 CROSS_CHECKS: dict[str, tuple[tuple[str, str], ...]] = {
     "pipeline": (("TASK_CAP_USD", "DAILY_CAP_USD"),),
     "planner": (("THREAD_CAP_USD", "DAILY_CAP_USD"),),
-    "explorer": (("LANE_DAILY_CAP_USD", "DAILY_CAP_USD"), ("RUN_CAP_USD", "DAILY_CAP_USD")),
+    "explorer": (("LANE_DAILY_CAP_USD", "DAILY_CAP_USD"), ("RUN_CAP_USD", "DAILY_CAP_USD"),
+                  ("EXPLORE_CAP_USD", "RUN_CAP_USD")),
 }
 
 
@@ -241,8 +242,8 @@ def validate(service: str, key: str, value: str, current: dict) -> str | None:
         a, b = find(service, small), find(service, big)
         va, vb = _effective(a, after), _effective(b, after)
         if va is not None and vb is not None and va > vb:
-            return f"{small} must not exceed {big} ({_num(vb)})" if key == small \
-                else f"{big} must not be below {small} ({_num(va)})"
+            return f"{small} must not exceed {big} ({_num(vb)}); {small} would be {_num(va)}" \
+                if key == small else f"{big} must not be below {small} ({_num(va)}); {big} would be {_num(vb)}"
     return None
 
 

@@ -240,3 +240,14 @@ def test_unconfigured_service_shows_not_configured(cfg, tmp_path):
     r = c.post("/action/settings/save", data={"service": "planner", "key": "MAX_INVESTIGATIONS",
                                               "value": "2"})
     assert "planner is not configured" in r.text
+
+
+def test_explore_cap_must_not_exceed_run_cap_and_the_message_names_both_values():
+    cur = {"DAILY_CAP_USD": "75", "RUN_CAP_USD": "10", "EXPLORE_CAP_USD": "0.6"}
+    v = settings.validate
+    err = v("explorer", "RUN_CAP_USD", "0.5", cur)
+    assert err and "RUN_CAP_USD" in err and "EXPLORE_CAP_USD" in err and "0.6" in err and "0.5" in err
+    err = v("explorer", "EXPLORE_CAP_USD", "12", cur)
+    assert err and "EXPLORE_CAP_USD" in err and "RUN_CAP_USD" in err and "12" in err and "10" in err
+    assert v("explorer", "EXPLORE_CAP_USD", "10", cur) is None
+    assert v("explorer", "RUN_CAP_USD", "0.6", cur) is None

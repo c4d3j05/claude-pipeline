@@ -40,12 +40,12 @@ PLANNER_DESC = (
 
 def test_criteria_from_a_planner_description_exclude_the_source_line():
     assert prompt.acceptance_criteria(PLANNER_DESC) == [
-        "[ ] saving works", "[ ] A test asserts the behaviour."]
+        "saving works", "A test asserts the behaviour."]
 
 
 def test_markdown_section_after_definition_of_done_is_not_a_criterion():
     desc = "### Definition of Done\n- [ ] one\n- [ ] two\n\n### Reference\n- app/x.py\n- app/y.py"
-    assert prompt.acceptance_criteria(desc) == ["[ ] one", "[ ] two"]
+    assert prompt.acceptance_criteria(desc) == ["one", "two"]
 
 
 def test_html_section_after_definition_of_done_is_not_a_criterion():
@@ -190,3 +190,47 @@ def test_gather_status_and_snapshot():
         text = dashboard.snapshot_text(cfg, led, logs_root=Path(d))
         assert "650" in text and "working" in text
         led.close()
+
+
+TICKET_DESC = (
+    "### Purpose\nFeature: contact role\n\n"
+    "### Definition of Done\n"
+    "- [ ] Edit contact and the New Account contact panel have a free-text Role field\n"
+    "- [x] A test asserts the behaviour and passes under the repo's test command.\n"
+    "- [ ] No new lint errors; no changes to existing migrations; nothing pushed.\n\n"
+    "Release: R-4 · branch release/r-4\n"
+    "Source: https://ignify-io.slack.com/archives/C0CKZ58NUAJ/p1795872799361749 · investigation fb728c1e"
+    " · ticket contact-signer · explorer 22521c2854df\n"
+    "Touches: frontend/src/views/AccountDetailView.vue, backend/app/clients/api/views.py"
+)
+
+
+def test_trailer_lines_after_the_definition_of_done_are_not_criteria():
+    crit = prompt.acceptance_criteria(TICKET_DESC)
+    assert len(crit) == 3
+    assert not any(c.startswith(("Release", "Source", "Touches")) or "release/r-4" in c for c in crit)
+    # the same trailer in any order, and as HTML paragraphs
+    shuffled = TICKET_DESC.replace("Release: R-4 · branch release/r-4\n", "").replace(
+        "Touches:", "Release: R-4 · branch release/r-4\nTouches:")
+    assert prompt.acceptance_criteria(shuffled) == crit
+    html_desc = ("<h3>Definition of Done</h3><ul><li>one</li></ul>"
+                 "<p>Release: R-4 · branch release/r-4</p><p>Touches: a.py</p>")
+    assert prompt.acceptance_criteria(html_desc) == ["one"]
+
+
+def test_criteria_carry_no_checkbox_prefix_into_the_pr_and_worker_prompts():
+    from types import SimpleNamespace
+
+    from dispatcher import pr as prmod
+    cfg = SimpleNamespace(vikunja_url="https://v/api/v1")
+    assert prompt.acceptance_criteria(TICKET_DESC)[:2] == [
+        "Edit contact and the New Account contact panel have a free-text Role field",
+        "A test asserts the behaviour and passes under the repo's test command."]
+    wp = prompt.worker_prompt(1, "t", TICKET_DESC, "task-1-t")
+    assert "- [ ] Edit contact" in wp and "[ ] [ ]" not in wp and "[ ] [x]" not in wp
+    body = prmod.build_body(cfg=cfg, task_id=1, task_title="t", description_html=TICKET_DESC,
+                            worker_summary="s", review={"verdict": "pass"}, session_id="x", cost_usd=1.0)
+    assert "- [x] Edit contact" in body and "[x] [ ]" not in body
+    body = prmod.build_body(cfg=cfg, task_id=1, task_title="t", description_html=TICKET_DESC,
+                            worker_summary="s", review={"verdict": "block"}, session_id="x", cost_usd=1.0)
+    assert "- [ ] Edit contact" in body and "[ ] [ ]" not in body

@@ -81,6 +81,13 @@ _Session `{session_id}` · cost ${cost_usd:.2f} · opened by claude-pipeline._
 """
 
 
+def merge_sha(pr: dict) -> str | None:
+    """The merge commit of a `gh pr list` row, or None when GitHub gave none (null, "", no field)."""
+    mc = pr.get("mergeCommit") if isinstance(pr, dict) else None
+    oid = mc.get("oid") if isinstance(mc, dict) else None
+    return oid.strip() or None if isinstance(oid, str) else None
+
+
 _PIPELINE_BRANCH_RE = re.compile(r"^task-\d+-")
 
 
