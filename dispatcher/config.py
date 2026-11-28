@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,24 @@ from pathlib import Path
 MERGE_METHODS = ("merge", "squash", "rebase")
 DEFAULT_DASHBOARD_UNITS = ("claude-pipeline-dispatcher", "claude-pipeline-nightly.timer", "claude-pipeline-web",
                            "claude-planner", "explorer-serve", "explorer-nightly.timer")
+
+
+class ConfigError(ValueError):
+    """A setting has a value the pipeline cannot run with."""
+
+
+ROLES = ("coordinator", "worker")
+
+
+def _nodes(raw: str) -> tuple[tuple[str, str], ...]:
+    """`name=http://host:8090,name2=url` -> (("name", "url"), ...); malformed entries are skipped."""
+    out: list[tuple[str, str]] = []
+    for part in raw.split(","):
+        name, sep, url = part.partition("=")
+        name, url = name.strip(), url.strip().rstrip("/")
+        if sep and name and url:
+            out.append((name, url))
+    return tuple(out)
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:
@@ -155,6 +174,11 @@ class Config:
     dashboard_action_log: Path = Path("logs/dashboard-actions.jsonl")
     # systemd user units shown on the Services tab (read with `systemctl --user show` only)
     dashboard_units: tuple[str, ...] = DEFAULT_DASHBOARD_UNITS
+    # Several nodes share one Vikunja queue (dispatcher/nodes.py). Neither is hot-reloaded.
+    pipeline_node: str = ""            # this machine's name; "" only for a hand-built Config
+    pipeline_role: str = "coordinator"  # coordinator (exactly one) | worker
+    # Other nodes' dashboards, ((name, url), ...): the Pipeline tab merges their /api/pipeline.json.
+    dashboard_nodes: tuple[tuple[str, str], ...] = ()
     # The .env this config was loaded from (the dashboard's Settings tab edits it); "" = none.
     env_file: str = ""
 
@@ -180,7 +204,13 @@ class Config:
 def load(env_file: str | None = ".env") -> Config:
     src = _src(env_file)
     repo = _str(src, "TARGET_REPO_PATH")
+    role = _str(src, "PIPELINE_ROLE", "coordinator").lower()
+    if role not in ROLES:
+        raise ConfigError(f"PIPELINE_ROLE must be one of {', '.join(ROLES)} (got {role!r})")
     return Config(
+        pipeline_node=_str(src, "PIPELINE_NODE") or socket.gethostname(),
+        pipeline_role=role,
+        dashboard_nodes=_nodes(_str(src, "DASHBOARD_NODES")),
         vikunja_url=_str(src, "VIKUNJA_URL").rstrip("/"),
         vikunja_token=_str(src, "VIKUNJA_API_TOKEN"),
         project_id=_int(src, "VIKUNJA_PROJECT_ID", 0),

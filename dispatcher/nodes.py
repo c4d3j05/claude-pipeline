@@ -1,0 +1,87 @@
+"""Several pipeline nodes sharing one Vikunja queue: the comment protocol they agree on.
+
+A claim is a `dispatched:` comment on the ticket; a release's owner is a `release-owner:` comment
+on its tracker. Both carry `node=<name>`. When two nodes post at once, the lowest comment id wins.
+Pure functions over Vikunja comment dicts (`{"id", "comment"}`); no network here.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .prompt import _strip_html
+
+DISPATCHED = "dispatched:"
+OWNER = "release-owner:"
+
+_NODE = re.compile(r"\bnode=(\S+)")
+
+
+def _text(comment: dict | str) -> str:
+    body = comment if isinstance(comment, str) else (comment.get("comment") or "")
+    return _strip_html(body).strip()
+
+
+def node_of(comment_body: dict | str) -> str | None:
+    """The `node=<name>` field of a comment (HTML allowed); None if absent."""
+    m = _NODE.search(_text(comment_body))
+    return m.group(1) if m else None
+
+
+def with_prefix(comments: list[dict], prefix: str) -> list[dict]:
+    return [c for c in comments if _text(c).lower().startswith(prefix.lower())]
+
+
+def earliest(comments: list[dict], prefix: str) -> dict | None:
+    """The comment with the lowest id among those starting with `prefix`."""
+    found = with_prefix(comments, prefix)
+    return min(found, key=lambda c: c.get("id", 0)) if found else None
+
+
+def win(comments: list[dict], prefix: str, node: str) -> bool:
+    """True when the earliest `prefix` comment names `node`."""
+    first = earliest(comments, prefix)
+    return first is not None and node_of(first) == node
+
+
+def claim_line(node: str, slug: str, pid: int) -> str:
+    return f"{DISPATCHED} node={node} session=pending pid={pid} workspace={slug}"
+
+
+def owner_line(node: str) -> str:
+    return f"{OWNER} node={node}"
+
+
+def named(comments: list[dict]) -> list[dict]:
+    """Comments that carry a `node=` field. A `dispatched:` comment from before nodes existed has
+    none; it must not decide a race against a node that names itself."""
+    return [c for c in comments if node_of(c)]
+
+
+def resolve_claim(vk, task_id: int, node: str) -> bool:
+    """After posting our `dispatched:` comment: True if we hold the claim, else withdraw (delete
+    our own comment, the latest one of ours) and return False. Raises only what Vikunja raises."""
+    cs = vk.comments(task_id)
+    if win(named(cs), DISPATCHED, node):
+        return True
+    mine = [c for c in with_prefix(named(cs), DISPATCHED) if node_of(c) == node]
+    if mine:
+        vk.delete_comment(task_id, max(mine, key=lambda c: c.get("id", 0))["id"])
+    return False
+
+
+def release_owner(vk, tracker_id: int, node: str) -> str:
+    """The node that builds this release. Records `node` on the tracker when nobody has yet."""
+    cs = named(vk.comments(tracker_id))
+    first = earliest(cs, OWNER)
+    if first is not None:
+        return node_of(first) or node
+    vk.comment(tracker_id, owner_line(node))
+    cs = named(vk.comments(tracker_id))
+    if win(cs, OWNER, node):
+        return node
+    mine = [c for c in with_prefix(cs, OWNER) if node_of(c) == node]
+    if mine:
+        vk.delete_comment(tracker_id, max(mine, key=lambda c: c["id"])["id"])
+    first = earliest(cs, OWNER)
+    return (node_of(first) if first else None) or node
