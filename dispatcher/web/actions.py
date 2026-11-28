@@ -31,7 +31,7 @@ SELF_UNIT = "claude-pipeline-web"
 QUESTION_RE = re.compile(r"^q-[0-9a-f]{12}$")
 BATCH_RE = re.compile(r"^B-\d+$")
 LANE_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
-LETTERS = ("A", "B", "C")
+LETTERS = ("A", "B", "C", "D")          # explorer validates the letter against the question's options
 BATCH_ACTIONS = ("send", "hold", "unhold")
 PLANNER_BUSY = ("provisioning", "working", "filing")
 
@@ -108,8 +108,15 @@ class Actions:
         if not isinstance(question_id, str) or not QUESTION_RE.fullmatch(question_id):
             return refuse("not a question id")
         if letter not in LETTERS:
-            return refuse("the answer must be A, B or C")
+            return refuse("the answer must be A, B, C or D")
         return self._explorer(["answer", question_id, letter], f"answered {question_id} with {letter}")
+
+    def explorer_close(self, lane: str) -> Result:
+        """Close the lane's batch now (`explorer batch close --lane L --if-idle`): explorer refuses
+        when the lane has a batch in flight or a run going, and says why."""
+        if not isinstance(lane, str) or not LANE_RE.fullmatch(lane):
+            return refuse("unknown lane")
+        return self._explorer(["batch", "close", "--lane", lane, "--if-idle"], f"{lane}: batch closed")
 
     def explorer_batch(self, action: str, batch_id: str) -> Result:
         if action not in BATCH_ACTIONS:

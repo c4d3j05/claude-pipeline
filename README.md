@@ -194,7 +194,8 @@ address, action, target, result). The Overview tab lists the last 20. All of the
 | Where | Button | What it does |
 |---|---|---|
 | Explorer | Run now (per lane, plus Global run, once explorer reports lanes) | `explorer request-run [--global \| --lane <id>] --by dashboard`: explorer starts within a few minutes, after any run in progress. Needs explorer's `request-run` |
-| Explorer, open escalation questions | A / B / C | `explorer answer <question> <letter>`; the option text is the confirmation and the tooltip |
+| Explorer, open escalation questions | A / B / C / D (the question's options) | `explorer answer <question> <letter>`; the option text is the confirmation and the tooltip |
+| Explorer, lanes | Close now (a lane not in focus, no run in progress, open findings) | `explorer batch close --lane <lane> --if-idle`: explorer re-checks and refuses with the reason. Otherwise the cell says why not |
 | Explorer, batches | Send / Hold (state `veto`), Unhold (held) | `explorer batch send\|hold\|unhold <batch>` |
 | Pipeline, blocked tickets | Retry | The dashboard's existing retry: back to Ready, claimed again. Refused unless the ticket is `blocked` |
 | Services, each non-timer unit | Restart | `systemctl --user restart <unit>`. The web unit restarts itself 2 s later via `systemd-run`; reload the page |
