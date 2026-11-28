@@ -192,6 +192,8 @@ def cmd_nightly(args) -> int:
 
     summary = run_nightly(cfg, ntree, slack, Ledger(cfg.db_path),
                           vikunja=Vikunja(cfg.vikunja_url, cfg.vikunja_token))
+    if cfg.pipeline_role == "worker" or cfg.dashboard_nodes:     # several nodes: tell the posts apart
+        summary = f"node {cfg.pipeline_node}: {summary}"
     slack.nightly(summary)
     return 0
 

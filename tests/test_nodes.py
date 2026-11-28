@@ -556,7 +556,7 @@ def test_release_claim_cli_shows_and_clears(tmp_path, monkeypatch, capsys):
     vk = FakeVK([_t(5)])
     _cfg(tmp_path)
     monkeypatch.setattr(vkmod, "Vikunja", lambda *a, **k: vk)
-    run = lambda *a: cli.main(["--env", str(tmp_path / ".env"), "release-claim", *a])  # noqa: E731
+    run = lambda *a: cli.main(["--env", str(tmp_path / ".env"), "release-claim", *a])
     assert run("5") == 0 and "no claim on task 5" in capsys.readouterr().out
     vk.seed(5, 11, "dispatched: node=vm2 session=pending pid=42 workspace=task-5-x")
     vk.seed(5, 12, "just a note")
