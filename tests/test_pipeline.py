@@ -40,12 +40,12 @@ PLANNER_DESC = (
 
 def test_criteria_from_a_planner_description_exclude_the_source_line():
     assert prompt.acceptance_criteria(PLANNER_DESC) == [
-        "[ ] saving works", "[ ] A test asserts the behaviour."]
+        "saving works", "A test asserts the behaviour."]
 
 
 def test_markdown_section_after_definition_of_done_is_not_a_criterion():
     desc = "### Definition of Done\n- [ ] one\n- [ ] two\n\n### Reference\n- app/x.py\n- app/y.py"
-    assert prompt.acceptance_criteria(desc) == ["[ ] one", "[ ] two"]
+    assert prompt.acceptance_criteria(desc) == ["one", "two"]
 
 
 def test_html_section_after_definition_of_done_is_not_a_criterion():
@@ -217,3 +217,20 @@ def test_trailer_lines_after_the_definition_of_done_are_not_criteria():
                  "<p>Release: R-4 · branch release/r-4</p><p>Touches: a.py</p>")
     assert prompt.acceptance_criteria(html_desc) == ["one"]
 
+
+def test_criteria_carry_no_checkbox_prefix_into_the_pr_and_worker_prompts():
+    from types import SimpleNamespace
+
+    from dispatcher import pr as prmod
+    cfg = SimpleNamespace(vikunja_url="https://v/api/v1")
+    assert prompt.acceptance_criteria(TICKET_DESC)[:2] == [
+        "Edit contact and the New Account contact panel have a free-text Role field",
+        "A test asserts the behaviour and passes under the repo's test command."]
+    wp = prompt.worker_prompt(1, "t", TICKET_DESC, "task-1-t")
+    assert "- [ ] Edit contact" in wp and "[ ] [ ]" not in wp and "[ ] [x]" not in wp
+    body = prmod.build_body(cfg=cfg, task_id=1, task_title="t", description_html=TICKET_DESC,
+                            worker_summary="s", review={"verdict": "pass"}, session_id="x", cost_usd=1.0)
+    assert "- [x] Edit contact" in body and "[x] [ ]" not in body
+    body = prmod.build_body(cfg=cfg, task_id=1, task_title="t", description_html=TICKET_DESC,
+                            worker_summary="s", review={"verdict": "block"}, session_id="x", cost_usd=1.0)
+    assert "- [ ] Edit contact" in body and "[ ] [ ]" not in body

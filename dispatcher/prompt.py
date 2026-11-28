@@ -29,6 +29,7 @@ def task_slug(task_id: int, title: str) -> str:
 _SOURCE_LINE = re.compile(r"^source:\s", re.IGNORECASE)
 # A planner trailer line (`Release: R-4 · branch ...`, `Touches: a, b`): an unbulleted `Key: value`.
 _TRAILER_LINE = re.compile(r"^[A-Za-z][A-Za-z ]{0,19}:\s+\S")
+_CHECKBOX = re.compile(r"^\[[ xX]\]\s*")
 
 
 def _mark_headings(text: str) -> str:
@@ -64,7 +65,7 @@ def acceptance_criteria(description_html: str) -> list[str]:
             if ln.endswith(":") and len(ln) < 40:  # a short heading-like line ends the section
                 break
             items.append(ln)
-    return [i for i in items if i]
+    return [c for c in (_CHECKBOX.sub("", i).strip() for i in items) if c]
 
 
 PREAMBLE = """\
