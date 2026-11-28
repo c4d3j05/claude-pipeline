@@ -21,8 +21,28 @@ comment on R-n's tracker ticket, and every other node SHALL skip R-n's tickets w
 - **WHEN** the owner runs `claude-pipeline release-owner R-n --clear`
 - **THEN** the next node to claim a ticket of R-n becomes its owner
 
+#### Scenario: Owner comment is confirmed
+- **WHEN** a node posts `release-owner:` and wins the first read
+- **THEN** it reads again after a pause; a lower id then deletes its comment, and no visible owner comment leaves the owner unknown for the tick
+
+### Requirement: A ticket claim can be released by hand
+`claude-pipeline release-claim <task-id> [--clear]` SHALL show or delete the `dispatched:` comments of a ticket.
+
+#### Scenario: Workspace on a dead node
+- **WHEN** the operator moves the ticket to Ready and runs `release-claim N --clear`
+- **THEN** any node may claim it fresh
+
 ### Requirement: Worker role
-A worker SHALL run no release pass, tag pass or nightly job and SHALL claim no ticket without a `Release:` line.
+A worker SHALL run no release pass or tag pass, SHALL run the nightly for its own workspaces, and SHALL claim
+no ticket without a `Release:` line nor of a release that has no tracker ticket.
+
+#### Scenario: Nightly on a worker
+- **WHEN** the nightly runs on a worker, or on any node when several exist
+- **THEN** its Slack summary is prefixed `node <name>: `
+
+#### Scenario: Release without a tracker
+- **WHEN** a worker sees a Ready ticket of a release with no tracker ticket
+- **THEN** it skips it and the coordinator builds it
 
 #### Scenario: Hotfix on a worker
 - **WHEN** a Ready ticket has no `Release:` line and the node is a worker

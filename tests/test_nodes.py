@@ -547,3 +547,53 @@ def test_fleet_warns_when_another_node_uses_this_nodes_name():
 def test_node_names_with_whitespace_are_rejected(tmp_path):
     with pytest.raises(cfgmod.ConfigError):
         _cfg(tmp_path, PIPELINE_NODE="my node")
+
+
+def test_release_claim_cli_shows_and_clears(tmp_path, monkeypatch, capsys):
+    import dispatcher.vikunja as vkmod
+    from dispatcher import __main__ as cli
+
+    vk = FakeVK([_t(5)])
+    _cfg(tmp_path)
+    monkeypatch.setattr(vkmod, "Vikunja", lambda *a, **k: vk)
+    run = lambda *a: cli.main(["--env", str(tmp_path / ".env"), "release-claim", *a])  # noqa: E731
+    assert run("5") == 0 and "no claim on task 5" in capsys.readouterr().out
+    vk.seed(5, 11, "dispatched: node=vm2 session=pending pid=42 workspace=task-5-x")
+    vk.seed(5, 12, "just a note")
+    assert run("5") == 0
+    assert "comment 11: node=vm2 pid=42 workspace=task-5-x" in capsys.readouterr().out
+    assert run("5", "--clear") == 0 and "cleared 1" in capsys.readouterr().out
+    assert [c["id"] for c in vk.comments(5)] == [12]
+    vk.comments = lambda tid: (_ for _ in ()).throw(RuntimeError("down"))
+    assert run("5") == 1
+
+
+def test_release_owner_confirming_read_loses_to_a_rival(tmp_path):
+    vk = FakeVK([])
+    reads = []
+    real = vk.comments
+
+    def comments(tid):
+        reads.append(1)
+        if len(reads) == 3:                      # the confirming read: a lower id has appeared
+            vk.seed(900, 5, "release-owner: node=vm2")
+        return real(tid)
+
+    vk.comments = comments
+    assert nodes.release_owner(vk, 900, "vm1", sleep=lambda s: None) == "vm2"
+    assert vk.deleted == [(900, 101)]
+    assert [nodes.node_of(c) for c in real(900)] == ["vm2"]
+
+
+def test_release_owner_empty_confirming_read_is_unknown(tmp_path):
+    vk = FakeVK([])
+    reads = []
+    real = vk.comments
+
+    def comments(tid):
+        reads.append(1)
+        return [] if len(reads) == 3 else real(tid)
+
+    vk.comments = comments
+    assert nodes.release_owner(vk, 900, "vm1", sleep=lambda s: None) == ""
+    assert vk.deleted == []

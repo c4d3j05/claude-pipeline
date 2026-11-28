@@ -18,6 +18,7 @@ OWNER = "release-owner:"
 
 _NODE = re.compile(r"\bnode=(\S+)")
 _PID = re.compile(r"\bpid=(\d+)")
+_WORKSPACE = re.compile(r"\bworkspace=(\S+)")
 
 
 def _text(comment: dict | str) -> str:
@@ -35,6 +36,12 @@ def pid_of(comment_body: dict | str) -> int | None:
     """The `pid=<n>` field of a comment; None if absent."""
     m = _PID.search(_text(comment_body))
     return int(m.group(1)) if m else None
+
+
+def workspace_of(comment_body: dict | str) -> str | None:
+    """The `workspace=<slug>` field of a comment; None if absent."""
+    m = _WORKSPACE.search(_text(comment_body))
+    return m.group(1) if m else None
 
 
 def mine(comments: list[dict], node: str, pid: int | None = None) -> list[dict]:
@@ -115,21 +122,38 @@ def resolve_claim(vk, task_id: int, node: str, sleep=None, pid: int | None = Non
     return WON
 
 
-def release_owner(vk, tracker_id: int, node: str) -> str:
-    """The node that builds this release. Records `node` on the tracker when nobody has yet."""
+def release_owner(vk, tracker_id: int, node: str, sleep=None) -> str:
+    """The node that builds this release. Records `node` on the tracker when nobody has yet.
+    A win is confirmed by a second read after a pause; "" (unknown) when our own comment is not
+    visible on that read, so the caller claims nothing of the release this tick."""
     cs = named(vk.comments(tracker_id))
     first = earliest(cs, OWNER)
     if first is not None:
         return node_of(first) or node
     vk.comment(tracker_id, owner_line(node))
     cs = named(vk.comments(tracker_id))
+    if not with_prefix(cs, OWNER):
+        return ""                      # stale read: our comment is not visible yet
     if win(cs, OWNER, node):
-        return node
-    mine = [c for c in with_prefix(cs, OWNER) if node_of(c) == node]
-    if mine:
-        vk.delete_comment(tracker_id, max(mine, key=lambda c: c["id"])["id"])
-    first = earliest(cs, OWNER)
+        (sleep or _pause)(1)
+        cs = named(vk.comments(tracker_id))
+        if win(cs, OWNER, node):
+            return node
+        if not with_prefix(cs, OWNER):
+            return ""
+    ours = [c for c in with_prefix(cs, OWNER) if node_of(c) == node]
+    if ours:
+        vk.delete_comment(tracker_id, max(ours, key=lambda c: c["id"])["id"])
+    first = earliest([c for c in cs if c not in ours], OWNER)
     return (node_of(first) if first else None) or node
+
+
+def clear_claims(vk, task_id: int) -> int:
+    """Delete every `dispatched:` comment on the ticket; returns how many."""
+    found = with_prefix(vk.comments(task_id), DISPATCHED)
+    for c in found:
+        vk.delete_comment(task_id, c["id"])
+    return len(found)
 
 
 def clear_owner(vk, tracker_id: int) -> int:

@@ -8,6 +8,7 @@ Commands:
   prepare-repo Drop worker-settings.json + CLAUDE.md template into the target repo.
   web          Serve the read-only web dashboard.
   release-owner  Show, set (--set NODE) or clear (--clear) the node that builds a release.
+  release-claim  Show or clear (--clear) the `dispatched:` claim comments on a ticket.
 """
 
 from __future__ import annotations
@@ -230,6 +231,30 @@ def cmd_release_owner(args) -> int:
     return 0
 
 
+def cmd_release_claim(args) -> int:
+    """Show or clear the `dispatched:` claim comments of a ticket (a workspace on a dead node)."""
+    from . import nodes
+    from .vikunja import Vikunja
+
+    cfg = _load(args.env)
+    tid = args.task_id
+    try:
+        vk = Vikunja(cfg.vikunja_url, cfg.vikunja_token)
+        if args.clear:
+            print(f"cleared {nodes.clear_claims(vk, tid)} claim comment(s) on task {tid}")
+            return 0
+        found = nodes.with_prefix(vk.comments(tid), nodes.DISPATCHED)
+        if not found:
+            print(f"no claim on task {tid}")
+        for c in sorted(found, key=lambda c: c.get("id", 0)):
+            print(f"comment {c.get('id')}: node={nodes.node_of(c)} pid={nodes.pid_of(c)} "
+                  f"workspace={nodes.workspace_of(c)}")
+    except Exception as e:  # noqa: BLE001
+        print(f"release-claim failed: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_prepare_repo(args) -> int:
     cfg = _load(args.env)
     log = logmod.get("prepare-repo")
@@ -293,6 +318,10 @@ def main(argv: list[str] | None = None) -> int:
     grp.add_argument("--set", metavar="NODE", help="make NODE the owner (replaces the current one)")
     grp.add_argument("--clear", action="store_true", help="remove the owner; the next claimant takes it")
     ro.set_defaults(func=cmd_release_owner)
+    rc = sub.add_parser("release-claim", help="show or clear the claim comments of a ticket")
+    rc.add_argument("task_id", type=int, help="Vikunja task id")
+    rc.add_argument("--clear", action="store_true", help="delete every claim; any node may then claim it fresh")
+    rc.set_defaults(func=cmd_release_claim)
     pr = sub.add_parser("prepare-repo", help="install worker-settings.json + CLAUDE.md into target repo")
     pr.add_argument("--force", action="store_true", help="overwrite an existing CLAUDE.md")
     pr.set_defaults(func=cmd_prepare_repo)

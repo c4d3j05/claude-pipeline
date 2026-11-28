@@ -129,6 +129,7 @@ test run beyond removing credentials from it.
 | `prepare-repo` | Drop `worker-settings.json` + `CLAUDE.md` template into `TARGET_REPO_PATH`. |
 | `dashboard` | Terminal control panel: live worker status + edit config + pause/retry/cancel (`--once` for a one-shot text snapshot). |
 | `web` | Read-only web dashboard for the whole factory: pipeline, the Vikunja board, claude-planner and explorer. |
+| `release-claim` | `release-claim N [--clear]`: show or delete the `dispatched:` claim comments of ticket N (see Several nodes). |
 | `release-owner` | `release-owner R-n [--set NODE \| --clear]`: show or repair the node that builds a release (see Several nodes). |
 | `tag` | One release-tag pass now (`RELEASE_TAGS`); `--dry-run` prints the tag, commit, batches and notes it would create. |
 
@@ -263,9 +264,18 @@ share nothing but Vikunja:
 - **One node per release.** The first node to claim a ticket of R-n posts `release-owner: node=<name>`
   on R-n's tracker; other nodes skip R-n's tickets while it stands. If a node is gone, run
   `claude-pipeline release-owner R-n --clear` (or `--set NODE`) and the next claimant takes over.
-- **Worker role.** Runs no release pass, tag pass or nightly, and claims only tickets with a `Release:`
-  line; hotfix and DM tickets stay on the coordinator. Do not enable the nightly timer on a worker
-  (`scripts/install.sh` skips it when `PIPELINE_ROLE=worker`).
+- **Worker role.** Runs no release pass or tag pass, and claims only tickets with a `Release:`
+  line; hotfix and DM tickets stay on the coordinator. It does run the nightly, for its own
+  workspaces (ledger-local); with several nodes the Slack summary is prefixed `node <name>: `.
+  A worker skips a release that has no tracker ticket (the coordinator builds those).
+- **Release owner is confirmed.** After posting `release-owner:` a node waits 1 s and reads again; a
+  lower id on that read, or none visible, means it does not own the release this tick.
+- **Branch sync retries.** The release-branch merge push is retried up to 3 times when the branch
+  moved under it; conflicts are not retried.
+- **Ticket whose node died.** Its workspace lives on the dead node, so no other node can resume it.
+  Move the ticket to Ready on the board, then `claude-pipeline release-claim N` (shows the
+  `dispatched:` comments) and `claude-pipeline release-claim N --clear` (deletes them); any node
+  may then claim it fresh.
 - **One coordinator.** Run exactly one (the dispatcher warns at start); two would both run release and
   tag passes. A release's owner stays until `release-owner R-n --clear`, also when the owner is a
   dead worker: nothing expires it.
