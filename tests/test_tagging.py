@@ -383,3 +383,31 @@ def test_blockers_are_not_reported_when_an_older_commit_is_tagged(tmp_path):
     out = _tagger(tmp_path, _older_commit_fixture()).run_pass()
     assert out.tagged and out.blockers == []
     assert not any(ln.startswith("blocked by") for ln in tg.describe(out).splitlines())
+
+
+def test_a_successful_pass_clears_the_failure_alert_so_a_later_failure_alerts_again(tmp_path):
+    ledger = Ledger(tmp_path / "p.db")
+    slack = FakeSlack()
+    repo = FakeRepo(commits=(A,), statuses={A: [_status()]}, fail=("git push",))
+    t = _tagger(tmp_path, repo, ledger=ledger, slack=slack)
+    assert t.run_pass().error
+    assert ledger.get_meta(tg.ALERT_KEY.format(sha=A))
+    repo.fail.clear()
+    assert t.run_pass().tagged
+    assert not ledger.get_meta(tg.ALERT_KEY.format(sha=A))
+
+
+def test_a_pass_with_nothing_to_do_clears_the_fetch_alert(tmp_path):
+    ledger = Ledger(tmp_path / "p.db")
+    ledger.set_meta(tg.ALERT_KEY.format(sha="fetch"), "2026-11-24T00:00:00")
+    repo = FakeRepo(commits=(A,), statuses={})
+    out = _tagger(tmp_path, repo, ledger=ledger, slack=FakeSlack()).run_pass()
+    assert out.plan is None and not out.error
+    assert not ledger.get_meta(tg.ALERT_KEY.format(sha="fetch"))
+
+
+def test_merge_sha_treats_null_and_empty_as_none():
+    from dispatcher.pr import merge_sha
+    assert merge_sha({"mergeCommit": {"oid": "abc"}}) == "abc"
+    for pr in ({"mergeCommit": {"oid": ""}}, {"mergeCommit": {"oid": None}}, {"mergeCommit": None}, {}):
+        assert merge_sha(pr) is None

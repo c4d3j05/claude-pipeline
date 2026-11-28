@@ -1125,10 +1125,9 @@ class Dispatcher:
             t = trk.get(rel.removeprefix("release/").upper())
             if t is None or t.get("done"):
                 continue
-            mc = pr.get("mergeCommit")
-            sha = (mc.get("oid", "")[:9] if isinstance(mc, dict) else "")
+            sha = (prmod.merge_sha(pr) or "")[:9]
             self.move(t["id"], "done")
-            self.comment(t["id"], f"merged: {sha} into {self.cfg.base_branch} ({pr.get('url')})")
+            self.comment(t["id"], f"merged:{' ' + sha if sha else ''} into {self.cfg.base_branch} ({pr.get('url')})")
             deleted = self.rgit.delete(rel)
             self.slack.alert(f"release {rel.removeprefix('release/').upper()} merged into {self.cfg.base_branch}"
                              + ("" if deleted else f"; could not delete {rel}"))
