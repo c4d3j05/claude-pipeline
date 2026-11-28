@@ -85,3 +85,22 @@ def release_owner(vk, tracker_id: int, node: str) -> str:
         vk.delete_comment(tracker_id, max(mine, key=lambda c: c["id"])["id"])
     first = earliest(cs, OWNER)
     return (node_of(first) if first else None) or node
+
+
+def clear_owner(vk, tracker_id: int) -> int:
+    """Delete every `release-owner:` comment on the tracker; returns how many."""
+    found = with_prefix(vk.comments(tracker_id), OWNER)
+    for c in found:
+        vk.delete_comment(tracker_id, c["id"])
+    return len(found)
+
+
+def set_owner(vk, tracker_id: int, node: str) -> None:
+    """Make `node` the owner: clear any existing owner comment, then post its own."""
+    clear_owner(vk, tracker_id)
+    vk.comment(tracker_id, owner_line(node))
+
+
+def describe_owner(vk, tracker_id: int) -> str:
+    first = earliest(vk.comments(tracker_id), OWNER)
+    return _text(first) if first else ""

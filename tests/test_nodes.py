@@ -239,3 +239,53 @@ def test_a_worker_runs_no_release_or_tag_pass(tmp_path, monkeypatch, role):
     monkeypatch.setattr(dmod, "watch_open_prs", lambda *a: None)
     d.tick()
     assert ran == ([] if role == "worker" else ["_safe_release_pass", "_safe_tag_pass"])
+
+
+# --- CLI and status ------------------------------------------------------------------------------
+def _cli(tmp_path, monkeypatch, vk, *argv):
+    import dispatcher.vikunja as vkmod
+    from dispatcher import __main__ as cli
+
+    _cfg(tmp_path)
+    monkeypatch.setattr(vkmod, "Vikunja", lambda *a, **k: vk)
+    vk.kanban_view_id = lambda pid: 1
+    return cli.main(["--env", str(tmp_path / ".env"), "release-owner", *argv])
+
+
+def test_release_owner_cli_shows_sets_and_clears(tmp_path, monkeypatch, capsys):
+    vk = FakeVK([])
+    assert _cli(tmp_path, monkeypatch, vk, "R-4") == 0
+    assert "has no owner yet" in capsys.readouterr().out
+    assert _cli(tmp_path, monkeypatch, vk, "r-4", "--set", "vm2") == 0
+    assert "release-owner: node=vm2" in capsys.readouterr().out
+    assert _cli(tmp_path, monkeypatch, vk, "R-4", "--set", "vm3") == 0       # replaces, never two
+    assert [nodes.node_of(c) for c in vk.comments(900)] == ["vm3"]
+    assert _cli(tmp_path, monkeypatch, vk, "R-4", "--clear") == 0
+    assert vk.comments(900) == [] and "cleared 1" in capsys.readouterr().out
+
+
+def test_release_owner_cli_reports_a_missing_tracker_and_a_failure(tmp_path, monkeypatch, capsys):
+    assert _cli(tmp_path, monkeypatch, FakeVK([], tracker=False), "R-9") == 1
+    assert "no tracker for release R-9" in capsys.readouterr().err
+    vk = FakeVK([])
+    vk.board = lambda *_: (_ for _ in ()).throw(RuntimeError("down"))
+    assert _cli(tmp_path, monkeypatch, vk, "R-4") == 1
+
+
+def test_status_carries_node_and_role(tmp_path):
+    from dispatcher.dashboard import gather_status
+
+    d = _dispatcher(tmp_path, PIPELINE_NODE="vm2", PIPELINE_ROLE="worker")
+    st = gather_status(d.cfg, d.ledger)
+    assert (st["node"], st["role"]) == ("vm2", "worker")
+
+
+def test_a_cleared_owner_goes_to_the_next_claimant(tmp_path):
+    vk = FakeVK([_t(2, REL)])
+    vk.seed(900, 10, "release-owner: node=vm2")
+    d = _node(tmp_path, vk)
+    assert d.ready_tasks(limit=9) == []
+    nodes.clear_owner(vk, 900)
+    d._owner_cache.clear()
+    assert [t["id"] for t in d.ready_tasks(limit=9)] == [2]
+    assert nodes.node_of(vk.comments(900)[0]) == "vm1"
