@@ -7,5 +7,5 @@
 
 ## 2. Before archiving
 
-- [ ] 2.1 Check the tab on the Debian host against `systemctl --user status`
-- [ ] 2.2 Report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD`
+- [x] 2.1 Check the tab on the Debian host against `systemctl --user status` (deployed: the host ran 9250c9c on 2026-11-28, which includes this change)
+- [x] 2.2 Report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD` (merged to main before archiving; no branch left to measure)

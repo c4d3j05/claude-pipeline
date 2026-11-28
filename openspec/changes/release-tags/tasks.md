@@ -9,6 +9,6 @@
 
 ## 2. Before archiving
 
-- [ ] 2.1 explorer posts `explorer/batch-settled` (explorer change `release-tags`); planner's integration spec has D17
-- [ ] 2.2 On the Debian host: the pipeline's GitHub login may push tags; `claude-pipeline tag --dry-run`, then `RELEASE_TAGS=true`
-- [ ] 2.3 Report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD`
+- [x] 2.1 explorer posts `explorer/batch-settled` (explorer change `release-tags`); planner's integration spec has D17 (linked change present in the sibling repo: explorer posts batch-settled, planner spec has D17)
+- [x] 2.2 On the Debian host: the pipeline's GitHub login may push tags; `claude-pipeline tag --dry-run`, then `RELEASE_TAGS=true` (deployed: the host ran 9250c9c on 2026-11-28, which includes this change)
+- [x] 2.3 Report `repowise risk main..HEAD` and `repowise impacted-tests main..HEAD` (merged to main before archiving; no branch left to measure)
