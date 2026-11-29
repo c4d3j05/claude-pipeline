@@ -29,3 +29,8 @@
 ## 6. Owner
 - [ ] 6.1 Deploy before planner `ticket-amendment`: the `triage:` comment is harmless unread. Restart `claude-pipeline-dispatcher` and `claude-pipeline-web` on every node
 - [ ] 6.2 Set `MAX_AUTO_REQUEUES` and `TASK_LIFETIME_CAP_USD` on the settings page if the defaults do not suit
+
+## 7. Known gaps after the cold review of the build (2026-11-29)
+- [ ] 7.1 Re-claim of a blocked row deletes a foreign `dispatched:` below the new claim. Wanted after a node rename or a human requeue; wrong in the one-second window where another node claimed fresh while this node still held a blocked row (the had-row path skips the claim race). Fix candidate: run `_claimable` for blocked rows when a foreign claim is present and withdraw on loss. Narrow; left for a follow-up change
+- [ ] 7.2 The `blocked:` comment names the planned retry before the move; when the board is unreadable or the owner moved the card, the Slack post is right and the card text is stale. Append a second line on skip
+- [ ] 7.3 `normalise_path` strips a real top-level `a/` or `b/` directory. No such directory in kauby; guard when a Touches entry starts with `a/` or `b/`

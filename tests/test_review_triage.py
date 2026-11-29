@@ -273,7 +273,40 @@ def test_restart_with_the_card_already_moved_only_clears_the_flag(tmp_path):
     d.ledger.begin_auto_requeue(1)
     d.reap_orphans()
     row = d.ledger.get(1)
-    assert moved == [] and row["requeue_pending"] == 0 and row["auto_requeued"] == 1
+    # a human moved it in the window: not our move, so the marker goes and the next claim resets
+    assert moved == [] and row["requeue_pending"] == 0 and row["auto_requeued"] == 0
+
+
+def test_restart_with_an_unreadable_board_keeps_the_pending_requeue(tmp_path):
+    d = _dispatcher(tmp_path)
+    moved = []
+    d.move = lambda tid, key: moved.append((tid, key))
+    d.comment = lambda *a: None
+
+    class _Down:
+        def board(self, *_):
+            raise RuntimeError("503")
+    d.vk = _Down()
+    d.ledger.upsert_claim(1, "s", "s")
+    d.ledger.update(1, state="blocked")
+    d.ledger.begin_auto_requeue(1)
+    d.reap_orphans()
+    row = d.ledger.get(1)
+    assert moved == [] and row["requeue_pending"] == 1 and row["auto_requeued"] == 1
+
+
+def test_restart_leaves_a_claimed_row_alone(tmp_path):
+    d = _dispatcher(tmp_path)
+    moved = []
+    d.move = lambda tid, key: moved.append((tid, key))
+    d.comment = lambda *a: None
+    d.vk = _BoardVK("Blocked")
+    d.ledger.upsert_claim(1, "s", "s")
+    d.ledger.begin_auto_requeue(1)             # moved and claimed, then crashed before the flag cleared
+    d.ledger.update(1, state="working")
+    d.reap_orphans()
+    # reaped as an orphan (one move to Blocked), never re-queued by the pending pass
+    assert moved == [(1, "blocked")] and d.ledger.get(1)["requeue_pending"] == 0
 
 
 # --- the claim path ------------------------------------------------------------------------------
@@ -312,6 +345,7 @@ def test_another_node_seeds_findings_and_counter_from_the_triage_comment(tmp_pat
     d = _node(tmp_path, vk)                                   # node B: no ledger row at all
     assert len(_claim(d, vk.ready[0])) == 1
     row = d.ledger.get(7)
+    # the triage comment says 1/1 and the `requeue: automatic 1/1` line agrees: counter 1
     assert row["triage"] == "worker-fault" and row["auto_requeues"] == 1 and row["auto_requeued"] == 0
     assert d.ledger.findings(7) == [{"severity": "high", "file": "b.txt", "line": 1, "note": "bad <x>"}]
     assert [c["id"] for c in vk.comments(7)] == [8, 101]      # the triage comment was read, then deleted

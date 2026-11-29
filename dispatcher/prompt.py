@@ -163,7 +163,8 @@ Diff under review:
 Output ONLY JSON matching the schema: {{"verdict": "pass"|"block",
 "findings": [{{"severity": "...", "file": "...", "line": 0, "note": "..."}}]}}.
 "file" is the repository-relative path exactly as in the diff header, without the a/ or b/
-prefix (e.g. backend/app/views.py); use "-" and line 0 only for a finding about no file.
+prefix (e.g. backend/app/views.py). Always name the file where the fix belongs; for a missed
+acceptance criterion, the file that should implement it. Never write "-" as the file.
 Block only on correctness, security, or a missed acceptance criterion.
 """
 

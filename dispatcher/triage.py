@@ -30,6 +30,15 @@ EMPTY_DIFF = "empty diff against base"      # the reviewer's marker when nothing
 # Reviewer self-findings and other non-path placeholders in the `file` field.
 _NON_PATHS = frozenset({"", "-", "?", "n/a", "na", "none", "null", "general", "multiple",
                         "various", "several", "all", "unknown", "overall"})
+# Conventional root files without an extension: real paths, not markers.
+_ROOT_FILES = frozenset({"makefile", "dockerfile", "procfile", "justfile", "rakefile", "gemfile",
+                         "pipfile", "vagrantfile", "brewfile", "license", "licence"})
+# Notes review.py writes for its own failures (lowercase substrings). A marker-only block whose
+# notes are none of these is the reviewer's prose about the work (a missed criterion with no file),
+# which the worker must still see: it is `unclassified`, not the reviewer's fault.
+_OWN_MARKERS = ("empty diff against base", "reviewer session failed", "no valid json verdict",
+                "reviewer saw only the first")
+_REQUEUE_LINE = re.compile(r"^requeue:\s*automatic\s+(\d+)\s*/\s*\d+", re.IGNORECASE)
 _SEP = " — "
 _FINDING_LINE = re.compile(r"^-\s*\[(?P<sev>[^\]]*)\]\s*(?P<file>\S+?):(?P<line>-?\d+)\s*[—–-]+\s*(?P<note>.*)$")
 _META = re.compile(r"attempt-cost:\s*(?P<cost>[\d.]+)\s+lifetime:\s*(?P<life>[\d.]+)\s+"
@@ -100,7 +109,22 @@ def is_path(file: object) -> bool:
     path = normalise_path(file)
     if path.lower() in _NON_PATHS or any(ch.isspace() for ch in path):
         return False
-    return "/" in path or "." in path
+    return "/" in path or "." in path or path.lower() in _ROOT_FILES
+
+
+def own_marker(finding: dict) -> bool:
+    """Is this marker one review.py wrote about itself (no diff, no verdict, truncated)?"""
+    note = str(finding.get("note") or "").lower()
+    return any(m in note for m in _OWN_MARKERS)
+
+
+def parse_requeue_count(text: str | None) -> int | None:
+    """The k of a `requeue: automatic k/N` comment, or None."""
+    for ln in _strip_html(text or "").splitlines():
+        m = _REQUEUE_LINE.match(ln.strip())
+        if m:
+            return int(m.group(1))
+    return None
 
 
 def normalise_findings(findings: list[dict] | None, worktree: Path | str | None = None) -> list[dict]:
@@ -129,7 +153,10 @@ def classify(findings: list[dict] | None, touches: list[str] | None,
     markers = [f for f in normalised if not is_path(f.get("file"))]
     real = [f for f in normalised if is_path(f.get("file"))]
     if not real:
-        return Triage(REVIEWER_FAULT, markers=markers)
+        # Only the reviewer's own markers (or no findings at all) are its fault; a file-less note
+        # about the work stays unclassified so the worker is still told.
+        own = all(own_marker(f) for f in markers)
+        return Triage(REVIEWER_FAULT if own else UNCLASSIFIED, markers=markers)
     if not touches:
         return Triage(UNCLASSIFIED, outside=real, markers=markers)
     ins = [f for f in real if inside(f["file"], touches)]

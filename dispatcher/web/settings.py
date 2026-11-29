@@ -67,8 +67,9 @@ ALLOWED: dict[str, tuple[Setting, ...]] = {
         _p("MAX_AUTO_REQUEUES", "int", "1", 0, 5, True,
            "Times the pipeline retries a ticket by itself after a review block that is the worker's "
            "fault (a human requeue resets the count)."),
-        _p("TASK_LIFETIME_CAP_USD", "float", "20", 1, None, True,
-           "Most one ticket may cost over all its attempts before the pipeline stops retrying it by itself."),
+        _p("TASK_LIFETIME_CAP_USD", "float", "20", 0, None, True,
+           "Most one ticket may cost over all its attempts before the pipeline stops retrying it by "
+           "itself; 0 disables the guard."),
         _p("RELEASE_TAGS", "bool", "false", None, None, True,
            "Tag the target repo when explorer settles a release batch."),
         _p("RELEASE_AUTO_MERGE", "bool", "false", None, None, False,
@@ -248,7 +249,7 @@ def validate(service: str, key: str, value: str, current: dict) -> str | None:
             continue
         a, b = find(service, small), find(service, big)
         va, vb = _effective(a, after), _effective(b, after)
-        if va is not None and vb is not None and va > vb:
+        if va is not None and vb is not None and vb > 0 and va > vb:   # a 0 ceiling is "off"
             return f"{small} must not exceed {big} ({_num(vb)}); {small} would be {_num(va)}" \
                 if key == small else f"{big} must not be below {small} ({_num(va)}); {big} would be {_num(vb)}"
     return None

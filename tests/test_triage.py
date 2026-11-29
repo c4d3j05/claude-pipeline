@@ -96,6 +96,23 @@ def test_is_path_heuristics():
     assert triage.is_path("a.py") and triage.is_path("dir/file") and triage.is_path("b/x/y.vue")
     assert not triage.is_path("-") and not triage.is_path("") and not triage.is_path("README")
     assert not triage.is_path("the view") and not triage.is_path(None) and not triage.is_path("N/A")
+    assert triage.is_path("Makefile") and triage.is_path("Dockerfile") and triage.is_path("LICENSE")
+
+
+def test_marker_only_block_is_the_reviewers_fault_only_for_its_own_markers():
+    own = [_f("-", note="reviewer returned no valid JSON verdict")]
+    assert triage.classify(own, ["a.py"]).cls == triage.REVIEWER_FAULT
+    assert triage.classify([], ["a.py"]).cls == triage.REVIEWER_FAULT
+    prose = [_f("-", note="AC 2 (export button) not implemented")]
+    assert triage.classify(prose, ["a.py"]).cls == triage.UNCLASSIFIED     # the worker must see it
+    mixed = [_f("-", note="empty diff against base"), _f("-", note="no tests added")]
+    assert triage.classify(mixed, ["a.py"]).cls == triage.UNCLASSIFIED
+
+
+def test_requeue_count_is_parsed_from_the_comment():
+    assert triage.parse_requeue_count("<p>requeue: automatic 1/1</p>") == 1
+    assert triage.parse_requeue_count("requeue: automatic 2/3") == 2
+    assert triage.parse_requeue_count("blocked: gate") is None
 
 
 def test_empty_diff_marker_is_recognised():
