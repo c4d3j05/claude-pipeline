@@ -113,6 +113,26 @@ class Slack:
         lines += [f"*Next:* {next_step(reason, resumable)}", link]
         self.post_for_task(task_id, "\n".join(lines))
 
+    def task_blocked_review(self, task_id: int, *, slug: str, cls: str, reason: str,
+                            findings: list[str], max_lines: int, cost: float, lifetime: float,
+                            cap: float, step: str, link: str) -> None:
+        """A review-gate block (OpenSpec review-triage): the class and why, the findings (capped),
+        the spend against the task's lifetime cap, and what happens next. One message, in the
+        task's planner thread when it has one, else the webhook."""
+        lines = [f":no_entry: Task {task_id} *blocked by the review gate*" + (f" ({slug})" if slug else ""),
+                 f"*Class:* {cls} — {reason}"]
+        shown = findings[:max(0, max_lines)]
+        if shown:
+            lines.append("*Findings:*")
+            lines += shown
+        rest = len(findings) - len(shown)
+        if rest > 0:
+            lines.append(f"… and {rest} more on the card")
+        lines.append(f"*Spent:* {_money(cost)} this attempt ({_money(lifetime)} over the task's life, "
+                     f"cap {_money(cap)})")
+        lines += [f"*Next:* {step}", link]
+        self.post_for_task(task_id, "\n".join(lines))
+
     def task_merged(self, task_id: int, pr_url: str, cost: float | None = None,
                     lifetime: float | None = None) -> None:
         lines = [f":white_check_mark: Task {task_id} *merged*: {pr_url}"]

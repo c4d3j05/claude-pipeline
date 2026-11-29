@@ -18,11 +18,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import nodes
 from .config import Config
 from .db import ACTIVE_STATES, Ledger
 from .vikunja import Vikunja
 
-_PIPELINE_PREFIXES = ("dispatched:", "gate:", "blocked:", "pr:", "cap:")
+_PIPELINE_PREFIXES = nodes.PIPELINE_PREFIXES   # shared with the daemon's claim path
 
 
 # --- filtering ------------------------------------------------------------
@@ -96,6 +97,9 @@ def gather_status(cfg: Config, ledger: Ledger, logs_root: Path = Path("logs")) -
         d = dict(row)
         if d["state"] in ACTIVE_STATES:
             active += 1
+        # The pipeline's own requeue leaves the row `blocked` until the claim; the card is in Ready.
+        phase = (f"queued: automatic retry {d.get('auto_requeues') or 0}/{cfg.max_auto_requeues}"
+                 if d["state"] == "blocked" and d.get("auto_requeued") else "")
         tasks.append({
             "task_id": d["task_id"],
             "slug": d["slug"],
@@ -105,7 +109,9 @@ def gather_status(cfg: Config, ledger: Ledger, logs_root: Path = Path("logs")) -
             "pr_url": d["pr_url"] or "",
             "elapsed": _elapsed(d["started_at"]) if d["state"] in ACTIVE_STATES else "-",
             "cancel": bool(d["cancel_requested"]),
-            "activity": _last_message(logs_root, d["slug"]) if d["state"] in ACTIVE_STATES else "",
+            "activity": _last_message(logs_root, d["slug"]) if d["state"] in ACTIVE_STATES else phase,
+            "phase": phase,
+            "triage": d.get("triage") or "",
         })
     return {
         "node": cfg.pipeline_node,
@@ -172,8 +178,7 @@ def retry_task(cfg: Config, ledger: Ledger, task_id: int) -> str:
     if not ready:
         return "no Ready bucket"
     for c in vk.comments(task_id):
-        body = (c.get("comment") or "").lower().replace("<p>", "")
-        if any(body.startswith(p) for p in _PIPELINE_PREFIXES):
+        if nodes.is_pipeline_comment(c):
             with contextlib.suppress(Exception):
                 vk.delete_comment(task_id, c["id"])
     vk.move_task(cfg.project_id, view, ready["id"], task_id)

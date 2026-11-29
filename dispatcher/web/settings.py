@@ -62,6 +62,14 @@ ALLOWED: dict[str, tuple[Setting, ...]] = {
         _p("WALL_CLOCK_LIMIT_MIN", "int", "45", 10, 240, True,
            "Minutes a worker may run on one ticket before it is stopped."),
         _p("MAX_TURNS", "int", "60", 10, 300, True, "Most turns a worker may take per session."),
+        _p("MAX_REVIEW_RETRIES", "int", "1", 0, 3, True,
+           "Times the review findings go back to the same worker session before the ticket is blocked."),
+        _p("MAX_AUTO_REQUEUES", "int", "1", 0, 5, True,
+           "Times the pipeline retries a ticket by itself after a review block that is the worker's "
+           "fault (a human requeue resets the count)."),
+        _p("TASK_LIFETIME_CAP_USD", "float", "20", 0, None, True,
+           "Most one ticket may cost over all its attempts before the pipeline stops retrying it by "
+           "itself; 0 disables the guard."),
         _p("RELEASE_TAGS", "bool", "false", None, None, True,
            "Tag the target repo when explorer settles a release batch."),
         _p("RELEASE_AUTO_MERGE", "bool", "false", None, None, False,
@@ -101,7 +109,7 @@ ALLOWED: dict[str, tuple[Setting, ...]] = {
 
 # service -> (the key that must not be exceeded, keys that must not exceed it)
 CROSS_CHECKS: dict[str, tuple[tuple[str, str], ...]] = {
-    "pipeline": (("TASK_CAP_USD", "DAILY_CAP_USD"),),
+    "pipeline": (("TASK_CAP_USD", "DAILY_CAP_USD"), ("TASK_CAP_USD", "TASK_LIFETIME_CAP_USD")),
     "planner": (("THREAD_CAP_USD", "DAILY_CAP_USD"),),
     "explorer": (("LANE_DAILY_CAP_USD", "DAILY_CAP_USD"), ("RUN_CAP_USD", "DAILY_CAP_USD"),
                   ("EXPLORE_CAP_USD", "RUN_CAP_USD")),
@@ -241,7 +249,7 @@ def validate(service: str, key: str, value: str, current: dict) -> str | None:
             continue
         a, b = find(service, small), find(service, big)
         va, vb = _effective(a, after), _effective(b, after)
-        if va is not None and vb is not None and va > vb:
+        if va is not None and vb is not None and vb > 0 and va > vb:   # a 0 ceiling is "off"
             return f"{small} must not exceed {big} ({_num(vb)}); {small} would be {_num(va)}" \
                 if key == small else f"{big} must not be below {small} ({_num(va)}); {big} would be {_num(vb)}"
     return None

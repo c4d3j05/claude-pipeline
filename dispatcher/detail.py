@@ -255,13 +255,17 @@ def _mins(seconds: int) -> str:
     return f"{seconds // 60}m{seconds % 60:02d}s"
 
 
-def derive_phase(state: str, procs: dict, resumable: bool = False) -> str:
+def derive_phase(state: str, procs: dict, resumable: bool = False, auto_retry: str = "") -> str:
+    """`auto_retry` is `k/N` when the pipeline's own requeue put the card in Ready (the ledger row
+    is still `blocked` until the claim): it is queued, not waiting for a decision."""
     gate = procs.get("gate")
     if state == "done":
         return "merged and cleaned up"
     if state == "pr_open":
         return "PR open - waiting for a human to review and merge"
     if state == "blocked":
+        if auto_retry:
+            return f"queued: automatic retry {auto_retry}"
         return ("blocked - resumable: drag the card back to Ready (or press r) to continue "
                 "the same session" if resumable else "blocked - needs a decision")
     if state == "claimed":
@@ -292,7 +296,12 @@ def task_detail(cfg: Config, ledger: Ledger, task_id: int, logs_root: Path = Pat
     active = state in ACTIVE_STATES
     procs = find_processes(table if table is not None else process_table(), slug, cwd_of) \
         if active else {"worker": None, "reviewer": None, "gate": None}
-    phase = derive_phase(state, procs, bool(row.get("resumable")))
+    auto_retry = f"{row.get('auto_requeues') or 0}/{cfg.max_auto_requeues}" if row.get("auto_requeued") else ""
+    phase = derive_phase(state, procs, bool(row.get("resumable")), auto_retry)
+    try:
+        findings = [f for f in json.loads(row.get("findings") or "[]") if isinstance(f, dict)]
+    except (ValueError, TypeError):
+        findings = []
 
     reviewing = state == "reviewing" or bool(procs.get("reviewer"))
     worker_events = read_events(logs_root / slug / "session.jsonl")
@@ -321,6 +330,9 @@ def task_detail(cfg: Config, ledger: Ledger, task_id: int, logs_root: Path = Pat
         "max_turns": cfg.max_turns, "task_cap": cfg.task_cap_usd,
         "accounted_cost": row["cost_usd"], "lifetime_cost": row.get("lifetime_cost") or 0.0,
         "pr_url": row["pr_url"] or "",
+        # review triage: the last review block's class and findings, and the automatic-retry counter
+        "triage": row.get("triage") or "", "findings": findings,
+        "auto_requeues": row.get("auto_requeues") or 0, "max_auto_requeues": cfg.max_auto_requeues,
         "session": session, "session_finished": bool(latest) and not in_progress,
         "log_age": age, "est_cost": est, "est_calibrated": calibrated,
         "past": past_sessions(results),
@@ -345,6 +357,10 @@ def format_detail(d: dict | None) -> str:
     cost = f"${spent:.2f} recorded this attempt (task cap ${d['task_cap']:.0f}; "
     cost += f"lifetime ${d['lifetime_cost']:.2f})"
     L.append(f"Cost       {cost}")
+    if d.get("triage"):
+        L.append(f"Triage     {d['triage']} · auto-requeues {d['auto_requeues']}/{d['max_auto_requeues']}")
+        L += [f"   - [{f.get('severity', '?')}] {f.get('file', '-')}:{f.get('line', 0)} — {f.get('note', '')}"
+              for f in d["findings"]]
     if d["state"] in ACTIVE_STATES and (d["unrecorded"] > 0.005 or d["est_cost"]):
         pending = d["unrecorded"] + (d["est_cost"] or 0.0)
         L.append(f"Spent      at least ~${d['accounted_cost'] + pending:.2f} this attempt, "

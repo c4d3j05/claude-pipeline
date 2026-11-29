@@ -90,7 +90,10 @@ all changes committed (nothing left uncommitted, nothing pushed).
 """
 
 
-def worker_prompt(task_id: int, title: str, description_html: str, slug: str) -> str:
+def worker_prompt(task_id: int, title: str, description_html: str, slug: str,
+                  previous: list[dict] | None = None) -> str:
+    """The brief. `previous` are the review findings that blocked the task's last attempt (from
+    the ledger): a fresh attempt must not repeat them."""
     body = _strip_html(description_html)
     criteria = acceptance_criteria(description_html)
     checklist = (
@@ -98,10 +101,26 @@ def worker_prompt(task_id: int, title: str, description_html: str, slug: str) ->
         if criteria
         else "(no explicit acceptance criteria — infer from the description)"
     )
-    return (
+    text = (
         PREAMBLE.format(slug=slug)
         + f"\n\n# Task {task_id}: {title}\n\n{body}\n\n"
         + f"## Acceptance criteria (copied verbatim)\n{checklist}\n"
+    )
+    if previous:
+        text += previous_attempt_section(previous)
+    return text
+
+
+def format_finding(f: dict) -> str:
+    """`- [severity] file:line — note`, as written on the card and in the prompts."""
+    return f"- [{f.get('severity', '?')}] {f.get('file', '?')}:{f.get('line', '?')} — {f.get('note', '')}"
+
+
+def previous_attempt_section(findings: list[dict]) -> str:
+    return (
+        "\n## Previous attempt\n"
+        "The review gate blocked the last attempt. Those findings must not recur:\n"
+        + "\n".join(format_finding(f) for f in findings) + "\n"
     )
 
 
@@ -113,10 +132,7 @@ def retry_prompt_tests(tail: str) -> str:
 
 
 def retry_prompt_review(findings: list[dict]) -> str:
-    lines = [
-        f"- [{f.get('severity', '?')}] {f.get('file', '?')}:{f.get('line', '?')} — {f.get('note', '')}"
-        for f in findings
-    ]
+    lines = [format_finding(f) for f in findings]
     return (
         "The review gate blocked this change. Address every finding below, commit, "
         "and finish. Do not push or open a PR.\n\n" + "\n".join(lines)
@@ -146,6 +162,9 @@ Diff under review:
 
 Output ONLY JSON matching the schema: {{"verdict": "pass"|"block",
 "findings": [{{"severity": "...", "file": "...", "line": 0, "note": "..."}}]}}.
+"file" is the repository-relative path exactly as in the diff header, without the a/ or b/
+prefix (e.g. backend/app/views.py). Always name the file where the fix belongs; for a missed
+acceptance criterion, the file that should implement it. Never write "-" as the file.
 Block only on correctness, security, or a missed acceptance criterion.
 """
 

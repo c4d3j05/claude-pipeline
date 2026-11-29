@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import config as cfgmod
-from . import infra, nodes, releases, slackthread, tagging, touches
+from . import infra, nodes, releases, slackthread, tagging, touches, triage
 from . import pr as prmod
 from .cleanup import process_closed_prs, sync_deleted_tasks, watch_open_prs
 from .config import Config
@@ -29,6 +29,7 @@ from .prompt import (
     FRESH_SESSION_NOTE,
     commit_or_discard_prompt,
     continue_prompt,
+    previous_attempt_section,
     retry_prompt_review,
     retry_prompt_tests,
     task_slug,
@@ -442,11 +443,14 @@ class Dispatcher:
         title = task.get("title", f"task-{tid}")
         slug = task_slug(tid, title)
         me, pid = self.cfg.pipeline_node, os.getpid()
-        if self.ledger.get(tid) is not None:
-            # A human re-queued a ticket this node built before: no race, whatever node name the
-            # old comments carry (the node may have been renamed).
-            self.move(tid, "in_progress")
+        had_row = self.ledger.get(tid) is not None
+        if had_row:
+            # A human (or the pipeline's own requeue) re-queued a ticket this node built before: no
+            # race, whatever node name the old comments carry (the node may have been renamed). The
+            # new claim goes on the card BEFORE the older comments are deleted (_after_claim), so
+            # another node never sees a clean task.
             self.comment(tid, nodes.claim_line(me, slug, pid))
+            self.move(tid, "in_progress")
         else:
             # Settle the claim first; the bucket moves only for the winner. A node is told apart
             # from a namesake by its pid, so two clones both called `debian` cannot both win.
@@ -471,10 +475,61 @@ class Dispatcher:
                 nodes.withdraw(self.vk, tid, me, pid)
                 return
         self.ledger.upsert_claim(tid, slug, slug)
+        self._after_claim(tid, had_row)
         self._remember_thread(task)
         log.info("claimed task %s -> %s", tid, slug)
         self._say(tid, f":inbox_tray: Picked up task {tid}: *{title}*. Setting up an isolated workspace.")
         self.pool.submit(self._safe_pipeline, task, slug)
+
+    def _after_claim(self, tid: int, had_row: bool) -> None:
+        """Bookkeeping once the claim is on the card (review-triage). Never fails the claim.
+
+        The automatic-requeue marker tells the pipeline's own move from everyone else's: only its
+        own keeps the counter. When this node holds no findings for the task (another node blocked
+        it), they are seeded from the card's `triage:` comment. Then the pipeline's older comments
+        (below the new claim) are deleted, so the card is as clean as after the dashboard's r.
+        """
+        own = self.ledger.consume_auto_marker(tid)
+        if had_row:
+            row = self.ledger.get(tid)
+            log.info("task %s: %s", tid, f"automatic retry {row['auto_requeues']}/"
+                     f"{self.cfg.max_auto_requeues} claimed" if own else
+                     "re-queued by hand; the automatic-retry counter restarts")
+        me, pid = self.cfg.pipeline_node, os.getpid()
+        try:
+            cs = self.vk.comments(tid)
+        except Exception as e:  # noqa: BLE001
+            log.warning("task %s: could not read its comments (%s); older comments kept", tid, e)
+            return
+        ours = nodes.mine(nodes.with_prefix(cs, nodes.DISPATCHED), me, pid)
+        if not ours:
+            log.warning("task %s: our claim is not visible yet; older comments kept", tid)
+            return
+        claim_id = max(c.get("id", 0) for c in ours)
+        if not self.ledger.findings(tid):
+            parsed = [(c.get("id", 0), triage.parse_comment(c.get("comment"))) for c in cs]
+            parsed = [(i, p) for i, p in parsed if p is not None and i < claim_id]
+            if parsed:
+                _, p = max(parsed, key=lambda ip: ip[0])
+                # The triage comment holds the counter before the requeue; the `requeue:` lines
+                # below the claim hold the count after it.
+                counts = [triage.parse_requeue_count(c.get("comment")) for c in cs
+                          if c.get("id", 0) < claim_id]
+                k = max([p.auto_requeues] + [n for n in counts if n is not None])
+                self.ledger.seed_triage(tid, p.findings, p.cls, k)
+                log.info("task %s: triage seeded from the card (%s, %d finding(s), auto-requeues %d)",
+                         tid, p.cls, len(p.findings), k)
+        for c in cs:
+            if c.get("id", 0) >= claim_id or not nodes.is_pipeline_comment(c):
+                continue
+            # Known gap: a foreign `dispatched:` below ours is deleted too. It is stale after a
+            # node rename or a human requeue (wanted), but in the one-second window where another
+            # node claimed fresh while this node still held a blocked row it is live. The had-row
+            # path does not run the claim race; see review-triage tasks.md 7.1.
+            try:
+                self.vk.delete_comment(tid, c["id"])
+            except Exception as e:  # noqa: BLE001
+                log.warning("task %s: could not delete comment %s: %s", tid, c.get("id"), e)
 
     def _remember_thread(self, task: dict) -> None:
         """Store the planner thread named by the task's `Source:` line, if any, so its events are
@@ -884,8 +939,9 @@ class Dispatcher:
         if self.ledger.cancel_requested(tid):
             return self._cancelled(tid, slug)
 
-        # First worker attempt (or resume of the interrupted one)
-        task_prompt = worker_prompt(tid, title, desc, slug)
+        # First worker attempt (or resume of the interrupted one). The findings that blocked the
+        # last attempt (if any) go into the brief so they do not recur.
+        task_prompt = worker_prompt(tid, title, desc, slug, previous=self.ledger.findings(tid))
         if gates_only:
             sid = row0["session_id"] or ""
             result = self._summary_from_log(slug)       # the worker's last summary, for the PR
@@ -893,7 +949,7 @@ class Dispatcher:
             stop = None
         elif resume_wt:
             sid = self.ledger.get(tid)["session_id"]
-            result, rc = self._launch(tid, worktree, slug, continue_prompt(), "session.jsonl", sid)
+            result, rc = self._launch(tid, worktree, slug, self._continue_prompt(tid), "session.jsonl", sid)
             if rc != 0 and "no conversation found" in f"{result.result_text} {result.last_message}".lower():
                 log.warning("task %s: session %s cannot be resumed; fresh session on the same files",
                             tid, sid)
@@ -915,7 +971,7 @@ class Dispatcher:
             continuations += 1
             self.comment(tid, f"turn limit reached with work in progress; resuming the same "
                               f"session ({continuations}/{cfg.max_continuations})")
-            stop = self._resume_step(tid, worktree, slug, run, continue_prompt())
+            stop = self._resume_step(tid, worktree, slug, run, self._continue_prompt(tid))
         if stop:
             return self._halt(tid, slug, stop)
 
@@ -935,20 +991,28 @@ class Dispatcher:
         if self.ledger.cancel_requested(tid):  # cancelled during the test gate
             return self._cancelled(tid, slug)
         self.ledger.update(tid, state="reviewing")
+        prev_findings = self.ledger.findings(tid)   # the previous attempt's final block, if any
         review = self._review(tid, worktree, slug, spec, base_ref)
         while True:
             if review.get("error"):  # the reviewer itself failed — not the worker's fault
                 return self._block(tid, "review error: the reviewer produced no verdict, even "
                                         "when asked for one")
+            # Every block is classified and stored, before the budget check: when the cap wins the
+            # owner still sees the findings that exist (review-triage).
+            tri = self._triage(tid, review, desc, worktree) if review.get("verdict") == "block" else None
             over = self._over_task_budget(tid)
             if over:
+                if tri is not None:
+                    self._review_comments(tid, review, tri)
                 return self._block(tid, over)
-            if review.get("verdict") != "block":
+            if tri is None:
                 break
             row = self.ledger.get(tid)
-            if row["review_retries"] >= cfg.max_review_retries:
-                self.comment(tid, f"gate: review blocking\n{_fmt_findings(review.get('findings', []))}")
-                return self._block(tid, "gate: review blocking")
+            # Marker-only findings are the reviewer's problem: telling the worker to fix the
+            # reviewer is wasted, so the retry loop is skipped.
+            if tri.cls == triage.REVIEWER_FAULT or row["review_retries"] >= cfg.max_review_retries:
+                self._review_comments(tid, review, tri)
+                return self._block_review(tid, review, tri, prev_findings, desc, worktree, base_ref)
             n = row["review_retries"] + 1
             self.ledger.update(tid, review_retries=n)
             self.comment(tid, "gate: review blocking, retry")
@@ -1226,6 +1290,126 @@ class Dispatcher:
         self.ledger.update(task_id, state="blocked")
         self.slack.task_blocked(task_id, "cancelled by operator", self.task_link(task_id))
 
+    # --- review triage (OpenSpec review-triage) -----------------------------------------
+    def _continue_prompt(self, tid: int) -> str:
+        """`continue_prompt`, plus the previous block's findings when a cap-blocked task resumes:
+        the worker must not re-review blind."""
+        prev = self.ledger.findings(tid)
+        return continue_prompt() + (previous_attempt_section(prev) if prev else "")
+
+    def _triage(self, tid: int, review: dict, desc: str, worktree: Path) -> triage.Triage:
+        """Classify a blocking review against the ticket's Touches line and store the findings
+        (repo-relative paths) and the class on the ledger row."""
+        findings = triage.normalise_findings(review.get("findings"), worktree)
+        review["findings"] = findings
+        tri = triage.classify(findings, touches.parse(desc))
+        # Stored by `_review_comments`, i.e. only on a final block: an intermediate block the
+        # worker then fixed must not linger as "the last block's findings".
+        log.info("task %s: review block classified %s (%d inside, %d outside, %d marker(s))",
+                 tid, tri.cls, len(tri.inside), len(tri.outside), len(tri.markers))
+        return tri
+
+    def _review_comments(self, tid: int, review: dict, tri: triage.Triage) -> None:
+        """`gate: review blocking` with the findings, then the `triage:` comment the planner reads."""
+        findings = review.get("findings") or []
+        self.ledger.set_findings(tid, findings, tri.cls)
+        row = self.ledger.get(tid)
+        self.comment(tid, f"gate: review blocking\n{_fmt_findings(findings)}")
+        self.comment(tid, triage.comment_text(
+            tri.cls, row["cost_usd"] if row else 0.0, row["lifetime_cost"] if row else 0.0,
+            row["auto_requeues"] if row else 0, self.cfg.max_auto_requeues, findings))
+
+    def _block_review(self, tid: int, review: dict, tri: triage.Triage, prev: list[dict],
+                      desc: str, worktree: Path, base_ref: str) -> None:
+        """A review block: move to Blocked with the `blocked:` comment, requeue a worker fault by
+        itself when the guards allow, then one Slack post saying what happened and what is next."""
+        reason = "gate: review blocking"
+        findings = review.get("findings") or []
+        log.warning("task %s blocked: %s (%s)", tid, reason, tri.cls)
+        marker_note = "; ".join(str(m.get("note") or "").strip() for m in tri.markers)
+        if tri.cls == triage.REVIEWER_FAULT and not triage.is_empty_diff(findings) \
+                and has_work(worktree, base_ref):
+            self.ledger.update(tid, resumable=2)      # the work is done: only the gates re-run
+        try:
+            self.move(tid, "blocked")
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not move task %s to blocked: %s", tid, e)
+        self.ledger.update(tid, state="blocked")
+        row = self.ledger.get(tid)
+        cost, lifetime, k = row["cost_usd"], row["lifetime_cost"], row["auto_requeues"]
+        n = self.cfg.max_auto_requeues
+        planner = self.slack.has_thread(tid) and slackthread.has_planner_marker(desc)
+        guard = marker_note if tri.cls == triage.REVIEWER_FAULT else None
+        if tri.cls == triage.WORKER_FAULT:
+            guard = self._requeue_guard(tid, findings, prev, cost, lifetime)
+        step = triage.next_step(tri.cls, guard, planner, k=k + 1 if guard is None else k, n=n)
+        self.comment(tid, f"blocked: {reason} ({tri.cls})<br>Spent ${cost:.2f} this attempt. {step}")
+        if tri.cls == triage.WORKER_FAULT and guard is None:
+            guard = self._requeue_now(tid)
+            row = self.ledger.get(tid)
+            k = row["auto_requeues"]
+            step = triage.next_step(tri.cls, guard, planner, k=k, n=n)
+        self.slack.task_blocked_review(
+            tid, slug=row["slug"], cls=tri.cls, reason=tri.reason(),
+            findings=[triage.finding_line(f) for f in findings],
+            max_lines=self.cfg.triage_slack_findings, cost=cost, lifetime=lifetime,
+            cap=self.cfg.task_lifetime_cap_usd, step=step, link=self.task_link(tid))
+
+    def _requeue_guard(self, tid: int, findings: list[dict], prev: list[dict], cost: float,
+                       lifetime: float) -> str | None:
+        """Why a worker-fault block is NOT retried automatically; None when it may be."""
+        row = self.ledger.get(tid)
+        k, n = (row["auto_requeues"] if row else 0), self.cfg.max_auto_requeues
+        if k >= n:
+            return f"automatic retries used up ({k}/{n})"
+        if triage.same_findings(findings, prev):
+            return "same findings as the last attempt"
+        cap = self.cfg.task_lifetime_cap_usd
+        if cap and lifetime + cost > cap:
+            return (f"lifetime cap: ${lifetime:.2f} spent on this task so far, and another attempt "
+                    f"like this one (${cost:.2f}) would exceed ${cap:.2f}")
+        if self.ledger.is_paused():
+            return "dispatching is paused"
+        if self.ledger.today_cost() >= self.cfg.daily_cap_usd:
+            return "the daily cap is reached"
+        return None
+
+    def _bucket_of(self, tid: int) -> str | None:
+        """The lowercased title of the bucket holding the card right now; None when unknown."""
+        try:
+            board = self.vk.board(self.cfg.project_id, self.view_id)
+        except Exception as e:  # noqa: BLE001
+            log.warning("task %s: could not read the board: %s", tid, e)
+            return None
+        for b in board:
+            if any(t.get("id") == tid for t in b.get("tasks") or []):
+                return (b.get("title") or "").strip().lower()
+        return None
+
+    def _requeue_now(self, tid: int) -> str | None:
+        """The automatic requeue: marker + counter in one statement, then the move only if the
+        card is still in Blocked (the owner may have pressed r in the window). None when moved."""
+        k = self.ledger.begin_auto_requeue(tid)
+        bucket = self._bucket_of(tid)
+        if bucket != self.cfg.bucket_blocked.strip().lower():
+            self.ledger.end_auto_requeue(tid, moved=False)
+            why = "the card was moved by hand in the meantime" if bucket else "the board could not be read"
+            log.info("task %s: automatic requeue skipped: %s", tid, why)
+            return why
+        return self._finish_requeue(tid, k)
+
+    def _finish_requeue(self, tid: int, k: int) -> str | None:
+        try:
+            self.move(tid, "ready")
+        except Exception as e:  # noqa: BLE001
+            log.warning("task %s: automatic requeue could not move the card: %s", tid, e)
+            self.ledger.end_auto_requeue(tid, moved=False)
+            return "the card could not be moved to Ready"
+        self.comment(tid, f"requeue: automatic {k}/{self.cfg.max_auto_requeues}")
+        self.ledger.end_auto_requeue(tid)
+        log.info("task %s: requeued automatically (%d/%d)", tid, k, self.cfg.max_auto_requeues)
+        return None
+
     def _block(self, task_id: int, reason: str) -> None:
         log.warning("task %s blocked: %s", task_id, reason)
         if reason.startswith(_GATES_ONLY):
@@ -1249,6 +1433,9 @@ class Dispatcher:
     # --- restart recovery ------------------------------------------------
     def reap_orphans(self) -> None:
         """A dispatcher restart reaps workers it no longer owns and unsticks their cards."""
+        # Snapshot before the orphan pass: a row that was moved and claimed before the crash is
+        # reaped as an orphan below, and must not then be requeued as if still blocked.
+        pending = self.ledger.pending_requeues()
         for row in self.ledger.active():
             tid, pid = row["task_id"], row["pid"]
             # Verify it's still a claude process: a recycled PID must never be killed.
@@ -1262,6 +1449,24 @@ class Dispatcher:
                 log.warning("could not move interrupted task %s to blocked: %s", tid, e)
             self.comment(tid, "blocked: dispatcher restarted; worker interrupted — "
                               "move this card back to Ready to retry")
+        # An automatic requeue decided before the restart is finished: moved if the card is still
+        # in Blocked, otherwise only the pending flag is cleared (review-triage).
+        blocked = self.cfg.bucket_blocked.strip().lower()
+        for row in pending:
+            tid, k = row["task_id"], row["auto_requeues"]
+            if row["state"] != "blocked":
+                self.ledger.end_auto_requeue(tid)      # moved and claimed before the crash
+                continue
+            bucket = self._bucket_of(tid)
+            if bucket is None:
+                log.warning("task %s: board unreadable; the pending requeue waits", tid)
+                continue                               # neither "still in Blocked" nor "moved"
+            if bucket == blocked:
+                if self._finish_requeue(tid, k) is None:
+                    self._say(tid, f":repeat: Retrying task {tid} automatically "
+                                   f"({k}/{self.cfg.max_auto_requeues}); finished after a restart.")
+            else:
+                self.ledger.end_auto_requeue(tid, moved=False)   # a human moved it: not our move
 
 
 def workspace_env(worktree: Path, slug: str) -> dict[str, str]:
