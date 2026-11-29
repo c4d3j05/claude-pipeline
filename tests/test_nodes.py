@@ -456,7 +456,8 @@ def test_a_win_moves_the_ticket_only_after_the_claim_is_settled(tmp_path):
     orig = vk.comments
     vk.comments = lambda tid: order.append("read") or orig(tid)
     assert len(_claim(d, vk.ready[0], order)) == 1
-    assert order[-1] == (7, "in_progress") and "read" in order[:-1]
+    moved = order.index((7, "in_progress"))
+    assert "read" in order[:moved]            # the race was read before the move, not after
 
 
 def test_a_lower_id_that_appears_on_the_confirming_read_wins(tmp_path):
@@ -490,7 +491,11 @@ def test_requeue_after_a_node_rename_skips_the_race(tmp_path):
     d.ledger.update(7, state="blocked")
     moves = []
     assert len(_claim(d, vk.ready[0], moves)) == 1
-    assert moves == [(7, "in_progress")] and not vk.deleted
+    assert moves == [(7, "in_progress")]
+    # the stale claim is cleaned up, but only after the new one is on the card (review-triage)
+    assert vk.deleted == [(7, 3)]
+    left = [c["comment"] for c in vk.comments(7)]
+    assert len(left) == 1 and "node=vm1" in left[0]
 
 
 def test_a_dead_node_is_read_in_parallel_and_not_retried_at_once(tmp_path):

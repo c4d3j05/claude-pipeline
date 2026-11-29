@@ -26,6 +26,9 @@ _LINK = re.compile(
     r"(?:\?(?P<query>\S*))?$")
 # What the planner writes when Slack gave it no permalink (planner/filing.py).
 _FALLBACK = re.compile(r"^slack:(?P<channel>[CDG][A-Z0-9]+)/(?P<ts>\d+\.\d+)$")
+# The rest of a planner Source line: `… · investigation <iid> · ticket <key>`. A hand-written ticket
+# may name a thread without it; the planner only acts on tasks it filed.
+_PLANNER_MARKER = re.compile(r"(?i)\binvestigation\s+\S+\s*·\s*ticket\s+\S+")
 
 
 class Thread(NamedTuple):
@@ -58,6 +61,15 @@ def parse_source(description: str) -> Thread | None:
         if key == "thread_ts" and re.fullmatch(r"\d+\.\d+", value):
             ts = value
     return Thread(link.group("channel"), ts)
+
+
+def has_planner_marker(description: str | None) -> bool:
+    """Was this task filed by claude-planner (its Source line carries `investigation … · ticket …`)?"""
+    m = _SOURCE.search(_strip_html(description or ""))
+    if not m:
+        return False
+    line = _strip_html(description or "")[m.start():].splitlines()[0]
+    return bool(_PLANNER_MARKER.search(line))
 
 
 def post(token: str, thread: Thread, text: str, *, http_post=requests.post) -> bool:

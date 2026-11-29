@@ -10,4 +10,8 @@ import os
 os.environ.setdefault("no_proxy", "*")
 os.environ.setdefault("NO_PROXY", "*")
 
-from .test_gaps import fake_bin  # noqa: F401  (re-exported for tests outside test_gaps)
+from .test_gaps import (  # noqa: F401  (re-exported for tests outside test_gaps)
+    fake_bin,
+    pipeline,
+    repo,
+)
