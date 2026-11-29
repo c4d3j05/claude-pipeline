@@ -15,6 +15,10 @@ from .prompt import _strip_html
 
 DISPATCHED = "dispatched:"
 OWNER = "release-owner:"
+# Every comment the pipeline writes on a ticket. A re-claim (the dashboard's r, or the claim path
+# of a blocked row) deletes them so the card starts clean; readers match after stripping HTML.
+PIPELINE_PREFIXES = (DISPATCHED, "gate:", "triage:", "blocked:", "requeue:", "waiting:", "pr:",
+                     "cap:", "closed without merge")
 
 _NODE = re.compile(r"\bnode=(\S+)")
 _PID = re.compile(r"\bpid=(\d+)")
@@ -42,6 +46,12 @@ def workspace_of(comment_body: dict | str) -> str | None:
     """The `workspace=<slug>` field of a comment; None if absent."""
     m = _WORKSPACE.search(_text(comment_body))
     return m.group(1) if m else None
+
+
+def is_pipeline_comment(comment: dict | str) -> bool:
+    """Does this comment start with one of the pipeline's own prefixes?"""
+    text = _text(comment).lower()
+    return any(text.startswith(p) for p in PIPELINE_PREFIXES)
 
 
 def mine(comments: list[dict], node: str, pid: int | None = None) -> list[dict]:

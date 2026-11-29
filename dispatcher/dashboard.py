@@ -18,11 +18,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import nodes
 from .config import Config
 from .db import ACTIVE_STATES, Ledger
 from .vikunja import Vikunja
 
-_PIPELINE_PREFIXES = ("dispatched:", "gate:", "blocked:", "pr:", "cap:")
+_PIPELINE_PREFIXES = nodes.PIPELINE_PREFIXES   # shared with the daemon's claim path
 
 
 # --- filtering ------------------------------------------------------------
@@ -172,8 +173,7 @@ def retry_task(cfg: Config, ledger: Ledger, task_id: int) -> str:
     if not ready:
         return "no Ready bucket"
     for c in vk.comments(task_id):
-        body = (c.get("comment") or "").lower().replace("<p>", "")
-        if any(body.startswith(p) for p in _PIPELINE_PREFIXES):
+        if nodes.is_pipeline_comment(c):
             with contextlib.suppress(Exception):
                 vk.delete_comment(task_id, c["id"])
     vk.move_task(cfg.project_id, view, ready["id"], task_id)
