@@ -39,13 +39,19 @@ Today (facts from the code, 2026-11-28):
   ticket, reset to 0 by a human requeue; never when the finding set equals the previous attempt's;
   never when `lifetime_cost + cost of the blocked attempt > TASK_LIFETIME_CAP_USD` (default 20);
   the daily cap applies as for any claim.
-- **Findings persisted** in the ledger (`findings` JSON, `triage`, `auto_requeues`) so the
-  identical-finding rule and the dashboard work across attempts.
+- **Findings persisted** in the ledger (`findings` JSON, `triage`, `auto_requeues`, plus two
+  markers for the pipeline's own moves) so the identical-finding rule and the dashboard work across
+  attempts, and seeded from the `triage:` comment when another node claims the task.
 - **A `triage:` comment** on the task, in a documented format, after the `gate:` comment and before
   `blocked:`. It is the bus the planner reads for `ticket-fault` (planner change
   `ticket-amendment`). It is deleted with the other pipeline comments on requeue.
-- **Stale comments are deleted on any re-claim** of a blocked row, not only in `retry_task`, so a
-  requeue by the planner's bot leaves the card as clean as the dashboard's r.
+- **Stale comments are deleted on any re-claim** of a blocked row, after the new claim is posted
+  (so other nodes never see a clean task), so a requeue by the planner's bot leaves the card as
+  clean as the dashboard's r.
+- **Cold review 2026-11-29**: eighteen gaps found against the code and folded into design.md
+  (counter bookkeeping, restart and r-in-the-window races, per-node ledger, claim race, path
+  prefixes, zero findings, cap-plus-block, hot-path false positives, comment escaping, Slack
+  wording for hand-written tickets, dashboard phase, explorer's `closed without merge` rule).
 - **Settings page**: `MAX_REVIEW_RETRIES`, `MAX_AUTO_REQUEUES`, `TASK_LIFETIME_CAP_USD` become
   editable, hot-reloaded, with the cross-check `TASK_CAP_USD <= TASK_LIFETIME_CAP_USD`.
 - The card detail shows the class, the findings and `auto-requeues k/N`.
