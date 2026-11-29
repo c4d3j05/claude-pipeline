@@ -67,9 +67,8 @@ repowise `get_risk` / `get_health` (index at 6b72f33, health at bb93c5d, 2026-11
   `run_pipeline` has 48 independent paths (critical). This change adds one call in the review loop,
   one in `_block`, one in the re-claim path. The classification, the comment text and the guards
   live in a new `dispatcher/triage.py` so `run_pipeline` grows by lines, not by branches.
-  **Open question for the owner: refactor `run_pipeline` first, or build on top?** The proposal
-  builds on top; a split of the review loop into `_review_gate()` is a reasonable 1.0 task if the
-  owner prefers refactor-first.
+  **Owner decided 2026-11-29: build on top.** The review loop is not split in this change; the new
+  calls stay thin.
 - `dispatcher/db.py` — health 8.85, 15 dependents, `_migrate` is the fix magnet: three columns, one
   migration step, covered by the existing migration tests.
 - `dispatcher/config.py` — health 6.0, 19 dependents, churn hotspot: three fields, three HOT_KEYS.
