@@ -84,7 +84,8 @@ def test_validate_kinds_ranges_and_cross_checks():
     assert "RUN_CAP_USD must not exceed DAILY_CAP_USD" in v("explorer", "RUN_CAP_USD", "76", cur)
     assert "DAILY_CAP_USD must not be below" in v("explorer", "DAILY_CAP_USD", "5", cur)
     assert v("pipeline", "TASK_CAP_USD", "60", {}) is not None      # default daily cap is 50
-    assert v("pipeline", "TASK_CAP_USD", "60", {"DAILY_CAP_USD": "100"}) is None
+    assert v("pipeline", "TASK_CAP_USD", "60", {"DAILY_CAP_USD": "100"}) is not None   # lifetime cap is 20
+    assert v("pipeline", "TASK_CAP_USD", "60", {"DAILY_CAP_USD": "100", "TASK_LIFETIME_CAP_USD": "60"}) is None
     assert v("planner", "THREAD_CAP_USD", "25", {}) is not None
     # unknown service or key
     assert v("explorer", "SLACK_BOT_TOKEN", "x", cur) is not None
@@ -251,3 +252,45 @@ def test_explore_cap_must_not_exceed_run_cap_and_the_message_names_both_values()
     assert err and "EXPLORE_CAP_USD" in err and "RUN_CAP_USD" in err and "12" in err and "10" in err
     assert v("explorer", "EXPLORE_CAP_USD", "10", cur) is None
     assert v("explorer", "RUN_CAP_USD", "0.6", cur) is None
+
+
+# --- review triage settings (OpenSpec review-triage) --------------------------------------------
+def test_triage_keys_are_editable_hot_and_match_the_code_defaults():
+    c = cfgmod.load("/nonexistent.env")
+    p = {s.key: s for s in settings.ALLOWED["pipeline"]}
+    assert int(p["MAX_REVIEW_RETRIES"].default) == c.max_review_retries
+    assert int(p["MAX_AUTO_REQUEUES"].default) == c.max_auto_requeues
+    assert float(p["TASK_LIFETIME_CAP_USD"].default) == c.task_lifetime_cap_usd
+    for key in ("MAX_REVIEW_RETRIES", "MAX_AUTO_REQUEUES", "TASK_LIFETIME_CAP_USD"):
+        assert p[key].restart is None and key in cfgmod.Config.HOT_KEYS
+    assert (p["MAX_REVIEW_RETRIES"].min, p["MAX_REVIEW_RETRIES"].max) == (0, 3)
+    assert (p["MAX_AUTO_REQUEUES"].min, p["MAX_AUTO_REQUEUES"].max) == (0, 5)
+    v = settings.validate
+    assert v("pipeline", "MAX_AUTO_REQUEUES", "0", {}) is None and v("pipeline", "MAX_AUTO_REQUEUES", "5", {}) is None
+    assert v("pipeline", "MAX_AUTO_REQUEUES", "6", {}) == "MAX_AUTO_REQUEUES must be between 0 and 5"
+    assert v("pipeline", "MAX_REVIEW_RETRIES", "4", {}) == "MAX_REVIEW_RETRIES must be between 0 and 3"
+    assert "whole number" in v("pipeline", "MAX_AUTO_REQUEUES", "1.5", {})
+
+
+def test_lifetime_cap_may_not_be_below_the_task_cap():
+    v = settings.validate
+    err = v("pipeline", "TASK_LIFETIME_CAP_USD", "5", {"TASK_CAP_USD": "10"})
+    assert err == "TASK_LIFETIME_CAP_USD must not be below TASK_CAP_USD (10); TASK_LIFETIME_CAP_USD would be 5"
+    err = v("pipeline", "TASK_CAP_USD", "25", {"DAILY_CAP_USD": "50"})      # default lifetime cap is 20
+    assert err and "TASK_CAP_USD must not exceed TASK_LIFETIME_CAP_USD (20)" in err
+    assert v("pipeline", "TASK_CAP_USD", "15", {"TASK_LIFETIME_CAP_USD": "15"}) is None
+    assert v("pipeline", "TASK_LIFETIME_CAP_USD", "10", {"TASK_CAP_USD": "10"}) is None
+    assert ("TASK_CAP_USD", "TASK_LIFETIME_CAP_USD") in settings.CROSS_CHECKS["pipeline"]
+
+
+def test_saving_a_triage_key_applies_now_and_a_refused_cap_writes_nothing(cfg, tmp_path):
+    c = make_client(cfg)
+    r = c.post("/action/settings/save", data={"service": "pipeline", "key": "MAX_AUTO_REQUEUES", "value": "2"})
+    assert "MAX_AUTO_REQUEUES=2 saved; applies now" in r.text
+    assert cfgmod.hot_reload(cfg, cfg.env_file).max_auto_requeues == 2
+    before = (tmp_path / ".env").read_text()
+    r = c.post("/action/settings/save", data={"service": "pipeline", "key": "TASK_LIFETIME_CAP_USD", "value": "5"})
+    assert "TASK_LIFETIME_CAP_USD must not be below TASK_CAP_USD (10)" in r.text
+    assert (tmp_path / ".env").read_text() == before and log_lines(cfg)[-1]["refused"] is True
+    html = c.get("/section/settings").text
+    assert "MAX_AUTO_REQUEUES" in html and "TASK_LIFETIME_CAP_USD" in html and "MAX_REVIEW_RETRIES" in html

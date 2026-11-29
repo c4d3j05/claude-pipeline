@@ -396,3 +396,36 @@ def test_review_block_post_falls_back_to_the_webhook_without_a_thread(monkeypatc
     text = json.loads(sent[0])["text"]
     assert len(sent) == 1 and step in text and "*Findings:*" not in text
     assert "Task 1 *blocked by the review gate*\n" in text
+
+
+# --- dashboard and detail ------------------------------------------------------------------------
+def test_phase_and_status_show_the_queued_automatic_retry(tmp_path):
+    from dispatcher import dashboard, detail
+
+    from .test_gaps import _cfg
+
+    none = {"worker": None, "reviewer": None, "gate": None}
+    assert detail.derive_phase("blocked", none, auto_retry="1/1") == "queued: automatic retry 1/1"
+    assert "needs a decision" in detail.derive_phase("blocked", none)
+    cfg = _cfg(tmp_path)
+    d = _dispatcher(tmp_path)
+    d.ledger.upsert_claim(1, "task-1-x", "task-1-x")
+    d.ledger.set_findings(1, [{"severity": "important", "file": "backend/app/compliance/api/views.py",
+                               "line": 256, "note": "Identical buggy get_or_create"}], "ticket-fault")
+    d.ledger.update(1, state="blocked")
+    det = detail.task_detail(cfg, d.ledger, 1, tmp_path / "logs", table=[])
+    assert det["triage"] == "ticket-fault" and det["auto_requeues"] == 0 and det["max_auto_requeues"] == 1
+    text = detail.format_detail(det)
+    assert "Triage     ticket-fault · auto-requeues 0/1" in text
+    assert "- [important] backend/app/compliance/api/views.py:256 — Identical buggy get_or_create" in text
+    assert det["phase"] == "blocked - needs a decision"
+    st = dashboard.gather_status(cfg, d.ledger, logs_root=tmp_path)
+    assert st["tasks"][0]["triage"] == "ticket-fault" and st["tasks"][0]["phase"] == ""
+    d.ledger.begin_auto_requeue(1)
+    d.ledger.end_auto_requeue(1)                              # the pipeline's own move to Ready
+    det = detail.task_detail(cfg, d.ledger, 1, tmp_path / "logs", table=[])
+    assert det["phase"] == "queued: automatic retry 1/1" and "Phase      queued: automatic retry 1/1" \
+        in detail.format_detail(det)
+    t = dashboard.gather_status(cfg, d.ledger, logs_root=tmp_path)["tasks"][0]
+    assert t["phase"] == "queued: automatic retry 1/1" and t["activity"] == t["phase"]
+    assert "queued: automatic retry 1/1" in dashboard.snapshot_text(cfg, d.ledger, logs_root=tmp_path)

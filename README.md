@@ -109,6 +109,21 @@ claude-pipeline-dispatcher -f` or `logs/dispatcher.err.log`.
   card (and Slack) once per change. Closing or merging a PR tears down its workspace; only the
   *current* attempt's PR can do that.
 - **Alerts:** 3 failed polls in a row (expired Vikunja token, API down) alert via Slack.
+- **Slack on a review block** (the task's planner thread, else the webhook), one message, posted after
+  any automatic move so it reports what happened:
+  ```
+  :no_entry: Task 859 *blocked by the review gate* (task-859-engagement-…)
+  *Class:* ticket-fault — 1 of 1 finding is outside the ticket's Touches line
+  *Findings:*
+  - [important] backend/app/compliance/api/views.py:256 — Identical buggy get_or_create …
+  *Spent:* $3.80 this attempt ($3.80 over the task's life, cap $20.00)
+  *Next:* the planner will post a proposed amendment in this thread; ✅ *that* post re-queues the card.
+  <link>
+  ```
+  At most `TRIAGE_SLACK_FINDINGS` (8) finding lines, then "… and N more on the card". *Next* says
+  "retrying automatically (k/N)" for a worker fault, why not when a guard stopped it ("same findings
+  as the last attempt", the lifetime cap, …), "amend the description by hand" for a hand-written ticket,
+  and the review-error or restart step for a reviewer fault. Other blocks keep today's message.
 - **Housekeeping (nightly):** blocked workspaces after `BLOCKED_RETENTION_DAYS`, task logs after
   `LOG_RETENTION_DAYS`, stale git locks.
 - `prepare-repo` renders the worker's Stop hook from `TEST_CMD`; **commit** the generated
@@ -219,7 +234,8 @@ in three `.env` files: this repo's, planner's (`DASHBOARD_PLANNER_DIR/.env`) and
 (`DASHBOARD_EXPLORER_DIR/.env`). Each row shows the current value (or `default (<code default>)`), a help
 line and whether a change applies now (the pipeline's hot-reloaded settings) or needs a restart of a named
 unit. Saving asks for confirmation, checks the kind, range and caps (for example a lane's daily cap may not
-exceed the daily cap), copies the file to `.env.bak-YYYYMMDDHHMMSS` next to it (the newest 10 are kept),
+exceed the daily cap, and `TASK_CAP_USD` may not exceed `TASK_LIFETIME_CAP_USD`), copies the file to
+`.env.bak-YYYYMMDDHHMMSS` next to it (the newest 10 are kept),
 rewrites only that one line (or appends it) atomically, logs `settings/save` in the action log, and offers
 the Restart button when one is needed. A service whose checkout is not configured shows "not configured";
 with `DASHBOARD_ACTIONS=false` the tab is read-only and the POST answers 404.
@@ -237,8 +253,31 @@ How to scope and structure tasks so a batch runs in parallel safely (conflicts s
 
 All via `.env` (see [`.env.example`](.env.example)). Key knobs: `MAX_WORKERS` (4),
 `MAX_TURNS` (60), `WALL_CLOCK_LIMIT_MIN` (45), `MAX_TEST_RETRIES` (2),
-`MAX_REVIEW_RETRIES` (1), `DAILY_CAP_USD` (50), `WORKER_MODEL` / `REVIEW_MODEL`
+`MAX_REVIEW_RETRIES` (1), `MAX_AUTO_REQUEUES` (1), `TASK_LIFETIME_CAP_USD` (20),
+`TRIAGE_SLACK_FINDINGS` (8), `DAILY_CAP_USD` (50), `WORKER_MODEL` / `REVIEW_MODEL`
 (the review runs the cheaper model).
+
+### Review triage
+
+When the review gate blocks a task (OpenSpec change `review-triage`), the findings are placed against
+the ticket's `Touches:` line with the conflict check's path rule (same file, or under a directory
+entry; no hot-path globs), after stripping `./`, `a/`, `b/`, a leading `/` and the worktree root.
+Severity and note text play no part:
+
+| Class | When | What happens |
+|---|---|---|
+| `worker-fault` | every finding is inside Touches | requeued by the pipeline itself, from scratch, with the findings in the worker's brief (`## Previous attempt`) — at most `MAX_AUTO_REQUEUES` times, never with the same findings as the last attempt (file plus note, line numbers aside), never when `lifetime_cost` plus another attempt like this one exceeds `TASK_LIFETIME_CAP_USD`, never while dispatching is paused or the daily cap is hit |
+| `ticket-fault` | any finding is outside Touches | waits: the planner proposes an amendment in the task's thread (planner change `ticket-amendment`), or the owner amends the description by hand and drags the card to Ready |
+| `reviewer-fault` | no finding names a repository path (`-`, empty, `general`) | the worker is not re-run; resumable at the gates when the tree holds work, restart for an empty diff |
+| `unclassified` | the description has no Touches line | waits for the owner |
+
+The findings, the class and the counter live on the ledger row (`findings`, `triage`,
+`auto_requeues`); a new attempt keeps them, completion clears them. Only the pipeline's own move keeps
+the counter: the dashboard's r, a drag or the planner's ✅ reset it at claim. The `triage:` comment
+carries the same data for the planner and for another node, which seeds its ledger from it when it
+claims the task. The task detail (`claude-pipeline dashboard --once --task N`, the TUI) shows the class,
+the findings and `auto-requeues k/N`; a card the pipeline put back in Ready shows
+`queued: automatic retry k/N` instead of "blocked - needs a decision".
 
 ## Releases
 
@@ -319,7 +358,9 @@ is D17 in planner's integration spec.
 |---|---|---|
 | Claimed | In Progress | `dispatched: session=… pid=… workspace=…` |
 | Tests failed (retry n) | In Progress | `gate: tests red, retry n/2` |
-| Review blocked | In Progress | `gate: review blocking, retry` |
+| Review blocked (retry) | In Progress | `gate: review blocking, retry` |
+| Review blocked (final) | Blocked | `gate: review blocking` + the findings, then `triage: <class>` / `attempt-cost: … lifetime: … auto-requeues: k/N` / one `- [severity] file:line — note` per finding (the planner reads it), then `blocked: gate: review blocking (<class>)` |
+| Worker fault requeued by the pipeline | Ready | `requeue: automatic k/N` (after `blocked:`; the next claim deletes the pipeline's older comments) |
 | PR opened | Review | `pr: <url>` |
 | Worker wrote BLOCKED / cap hit | Blocked | `blocked: <reason>` / `blocked: cap: …` |
 | PR merged / closed | Done / Blocked | `merged: <sha>` (`merged: <sha> into release/r-n` for a release ticket) / `closed without merge` |

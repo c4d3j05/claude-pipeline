@@ -97,6 +97,9 @@ def gather_status(cfg: Config, ledger: Ledger, logs_root: Path = Path("logs")) -
         d = dict(row)
         if d["state"] in ACTIVE_STATES:
             active += 1
+        # The pipeline's own requeue leaves the row `blocked` until the claim; the card is in Ready.
+        phase = (f"queued: automatic retry {d.get('auto_requeues') or 0}/{cfg.max_auto_requeues}"
+                 if d["state"] == "blocked" and d.get("auto_requeued") else "")
         tasks.append({
             "task_id": d["task_id"],
             "slug": d["slug"],
@@ -106,7 +109,9 @@ def gather_status(cfg: Config, ledger: Ledger, logs_root: Path = Path("logs")) -
             "pr_url": d["pr_url"] or "",
             "elapsed": _elapsed(d["started_at"]) if d["state"] in ACTIVE_STATES else "-",
             "cancel": bool(d["cancel_requested"]),
-            "activity": _last_message(logs_root, d["slug"]) if d["state"] in ACTIVE_STATES else "",
+            "activity": _last_message(logs_root, d["slug"]) if d["state"] in ACTIVE_STATES else phase,
+            "phase": phase,
+            "triage": d.get("triage") or "",
         })
     return {
         "node": cfg.pipeline_node,
