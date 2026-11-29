@@ -7,6 +7,7 @@ dispatcher can reap orphaned workers by PID and so daily cost survives restarts.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -109,6 +110,24 @@ class Ledger:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN changed TEXT")
         if "target" not in cols:             # the branch the task builds on: NULL = main, else release/r-n
             self.conn.execute("ALTER TABLE tasks ADD COLUMN target TEXT")
+        # Review triage: the last block's findings and class survive the attempt (and a re-queue)
+        # so the next attempt knows them and identical findings stop the automatic retry.
+        if "findings" not in cols:           # JSON list of the last blocking findings
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN findings TEXT")
+        if "triage" not in cols:             # worker-fault | ticket-fault | reviewer-fault | unclassified
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN triage TEXT")
+        if "auto_requeues" not in cols:      # automatic requeues since the last human decision
+            self.conn.execute(
+                "ALTER TABLE tasks ADD COLUMN auto_requeues INTEGER NOT NULL DEFAULT 0"
+            )
+        if "auto_requeued" not in cols:      # the pipeline moved this card to Ready itself
+            self.conn.execute(
+                "ALTER TABLE tasks ADD COLUMN auto_requeued INTEGER NOT NULL DEFAULT 0"
+            )
+        if "requeue_pending" not in cols:    # an automatic move was decided but not finished
+            self.conn.execute(
+                "ALTER TABLE tasks ADD COLUMN requeue_pending INTEGER NOT NULL DEFAULT 0"
+            )
 
     # --- tasks -----------------------------------------------------------
     def upsert_claim(self, task_id: int, slug: str, branch: str) -> None:
@@ -138,6 +157,68 @@ class Ledger:
                 f"UPDATE tasks SET {cols} WHERE task_id=?", (*fields.values(), task_id)
             )
             self.conn.commit()
+
+    # --- review triage ---------------------------------------------------
+    def set_findings(self, task_id: int, findings: list[dict], triage: str) -> None:
+        """The final blocking findings and class of the last review block (overwrites)."""
+        self.update(task_id, findings=json.dumps(findings), triage=triage)
+
+    def findings(self, task_id: int) -> list[dict]:
+        row = self.get(task_id)
+        if row is None or not row["findings"]:
+            return []
+        try:
+            data = json.loads(row["findings"])
+        except (ValueError, TypeError):
+            return []
+        return [f for f in data if isinstance(f, dict)] if isinstance(data, list) else []
+
+    def seed_triage(self, task_id: int, findings: list[dict], triage: str,
+                    auto_requeues: int) -> None:
+        """What another node's `triage:` comment says about this task (this node has no record)."""
+        self.update(task_id, findings=json.dumps(findings), triage=triage,
+                    auto_requeues=max(0, int(auto_requeues)))
+
+    def clear_triage(self, task_id: int) -> None:
+        """A finished task carries no findings or counter into anything."""
+        self.update(task_id, findings=None, triage=None, auto_requeues=0, auto_requeued=0,
+                    requeue_pending=0)
+
+    def begin_auto_requeue(self, task_id: int) -> int:
+        """Decide an automatic requeue: pending marker, counter and own-move marker in ONE statement,
+        so a crash between them cannot leave a half-counted move. Returns the new counter."""
+        with self._lock:
+            self.conn.execute(
+                "UPDATE tasks SET requeue_pending=1, auto_requeues=auto_requeues+1, "
+                "auto_requeued=1, updated_at=? WHERE task_id=?", (_now(), task_id))
+            self.conn.commit()
+            row = self.get(task_id)
+        return int(row["auto_requeues"]) if row else 0
+
+    def end_auto_requeue(self, task_id: int, moved: bool = True) -> None:
+        """The automatic move is finished (or skipped: then it was not our move)."""
+        fields = {"requeue_pending": 0} if moved else {"requeue_pending": 0, "auto_requeued": 0}
+        self.update(task_id, **fields)
+
+    def consume_auto_marker(self, task_id: int) -> bool:
+        """At claim: was the card put in Ready by this pipeline's own requeue? Clears the marker.
+        Any other move (dashboard, TUI, drag, planner) is a human decision: the counter restarts."""
+        with self._lock:
+            row = self.get(task_id)
+            was_set = bool(row and row["auto_requeued"])
+            if was_set:
+                self.conn.execute("UPDATE tasks SET auto_requeued=0, updated_at=? WHERE task_id=?",
+                                  (_now(), task_id))
+            else:
+                self.conn.execute(
+                    "UPDATE tasks SET auto_requeued=0, auto_requeues=0, updated_at=? WHERE task_id=?",
+                    (_now(), task_id))
+            self.conn.commit()
+        return was_set
+
+    def pending_requeues(self) -> list[sqlite3.Row]:
+        with self._lock:
+            return self.conn.execute("SELECT * FROM tasks WHERE requeue_pending=1").fetchall()
 
     def thread(self, task_id: int):
         """(channel, thread_ts) of the Slack thread this task reports into, or None."""

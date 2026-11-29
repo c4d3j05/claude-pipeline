@@ -234,3 +234,60 @@ def test_criteria_carry_no_checkbox_prefix_into_the_pr_and_worker_prompts():
     body = prmod.build_body(cfg=cfg, task_id=1, task_title="t", description_html=TICKET_DESC,
                             worker_summary="s", review={"verdict": "block"}, session_id="x", cost_usd=1.0)
     assert "- [ ] Edit contact" in body and "[ ] [ ]" not in body
+
+
+# --- ledger: review triage columns (OpenSpec review-triage) ---------------
+def test_triage_columns_survive_a_requeue_and_are_cleared_on_done():
+    with tempfile.TemporaryDirectory() as d:
+        led = Ledger(Path(d) / "t.db")
+        led.upsert_claim(1, "s", "s")
+        led.set_findings(1, [{"severity": "high", "file": "a.py", "line": 3, "note": "n"}], "worker-fault")
+        assert led.findings(1) == [{"severity": "high", "file": "a.py", "line": 3, "note": "n"}]
+        assert led.begin_auto_requeue(1) == 1
+        row = led.get(1)
+        assert (row["requeue_pending"], row["auto_requeues"], row["auto_requeued"]) == (1, 1, 1)
+        assert [r["task_id"] for r in led.pending_requeues()] == [1]
+        led.end_auto_requeue(1)
+        assert led.get(1)["requeue_pending"] == 0 and led.pending_requeues() == []
+        led.upsert_claim(1, "s", "s")                       # a new attempt keeps all of them
+        row = led.get(1)
+        assert row["triage"] == "worker-fault" and led.findings(1) and row["auto_requeues"] == 1
+        assert row["auto_requeued"] == 1
+        led.clear_triage(1)
+        row = led.get(1)
+        assert row["findings"] is None and row["triage"] is None and row["auto_requeues"] == 0
+        led.update(1, findings="not json")
+        assert led.findings(1) == []
+        led.close()
+
+
+def test_consume_auto_marker_tells_the_pipelines_move_from_a_humans():
+    with tempfile.TemporaryDirectory() as d:
+        led = Ledger(Path(d) / "t.db")
+        led.upsert_claim(1, "s", "s")
+        led.begin_auto_requeue(1)
+        led.end_auto_requeue(1)
+        assert led.consume_auto_marker(1) is True           # our own move: the counter stays
+        assert led.get(1)["auto_requeues"] == 1 and led.get(1)["auto_requeued"] == 0
+        assert led.consume_auto_marker(1) is False          # anyone else's move: it restarts
+        assert led.get(1)["auto_requeues"] == 0
+        led.begin_auto_requeue(1)
+        led.end_auto_requeue(1, moved=False)                # skipped move: not ours either
+        assert led.get(1)["auto_requeued"] == 0 and led.get(1)["requeue_pending"] == 0
+        led.seed_triage(1, [{"file": "b.py"}], "ticket-fault", 2)
+        assert led.get(1)["auto_requeues"] == 2 and led.get(1)["triage"] == "ticket-fault"
+        led.close()
+
+
+def test_triage_settings_load_with_defaults_and_hot_reload():
+    with tempfile.TemporaryDirectory() as d:
+        envf = Path(d) / ".env"
+        envf.write_text("MAX_WORKERS=2\n")
+        cfg = cfgmod.load(str(envf))
+        assert (cfg.max_auto_requeues, cfg.task_lifetime_cap_usd, cfg.triage_slack_findings) == (1, 20.0, 8)
+        cfgmod.set_values(str(envf), {"MAX_AUTO_REQUEUES": "3", "TASK_LIFETIME_CAP_USD": "35.5",
+                                      "TRIAGE_SLACK_FINDINGS": "2"})
+        new = cfgmod.hot_reload(cfg, str(envf))
+        assert new.max_auto_requeues == 3 and new.task_lifetime_cap_usd == 35.5
+        assert new.triage_slack_findings == 8                 # .env only, not hot
+        assert cfgmod.load(str(envf)).triage_slack_findings == 2

@@ -122,6 +122,13 @@ class Config:
     max_continuations: int = 2
     # Upper bound on the reviewer's turns; the actual budget grows with the size of the diff.
     review_max_turns: int = 30
+    # Review triage (OpenSpec review-triage): a `worker-fault` block is requeued by the pipeline
+    # itself at most this many times per ticket (reset by any human requeue), and never when the
+    # task's lifetime cost plus the cost of another attempt like the last would exceed the lifetime
+    # cap. Both hot-reloaded. TRIAGE_SLACK_FINDINGS caps the finding lines quoted in Slack.
+    max_auto_requeues: int = 1
+    task_lifetime_cap_usd: float = 20.0
+    triage_slack_findings: int = 8
     # Run the gate once per base commit before spending on a worker (red base = env problem).
     baseline_check: bool = True
     # Progress messages in Slack: where a task's stage-by-stage updates go.
@@ -187,6 +194,7 @@ class Config:
         "MAX_WORKERS", "POLL_INTERVAL", "DAILY_CAP_USD", "TASK_CAP_USD",
         "WORKER_MODEL", "REVIEW_MODEL", "PERMISSION_MODE",
         "MAX_TURNS", "WALL_CLOCK_LIMIT_MIN", "MAX_TEST_RETRIES", "MAX_REVIEW_RETRIES",
+        "MAX_AUTO_REQUEUES", "TASK_LIFETIME_CAP_USD",
         "RELEASE_TAGS",
     )
 
@@ -245,6 +253,9 @@ def load(env_file: str | None = ".env") -> Config:
         transient_retries=_int(src, "TRANSIENT_RETRIES", 2),
         max_continuations=_int(src, "MAX_CONTINUATIONS", 2),
         review_max_turns=max(4, _int(src, "REVIEW_MAX_TURNS", 30)),
+        max_auto_requeues=max(0, _int(src, "MAX_AUTO_REQUEUES", 1)),
+        task_lifetime_cap_usd=max(0.0, _float(src, "TASK_LIFETIME_CAP_USD", 20.0)),
+        triage_slack_findings=max(1, _int(src, "TRIAGE_SLACK_FINDINGS", 8)),
         baseline_check=_str(src, "BASELINE_CHECK", "true").lower() not in ("0", "false", "no", "off"),
         notify_progress=(_str(src, "NOTIFY_PROGRESS", "all").lower()
                          if _str(src, "NOTIFY_PROGRESS", "all").lower() in ("all", "thread", "off") else "all"),
