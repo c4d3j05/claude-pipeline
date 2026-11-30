@@ -43,6 +43,12 @@ shouldn't run in parallel.*
 - **Contract** — the exact interface/behavior: endpoints, function signatures, payloads, states.
 - **Business rules & edge cases** — bullets.
 - **Dependencies** — what it relies on, or "none".
+- **Verification** (optional; claude-planner writes it on every bug ticket) — the finding's
+  reproduction steps and expected result verbatim (`Steps:`, `Expected:`), a `Data state:` sentence
+  saying what happens to rows that existed before the fix and that verification needs a record created
+  after it, and `Previous attempt:` when an earlier fix did not hold. It sits **immediately before**
+  Definition of Done. The worker and the reviewer read it as context; its bullets are **not**
+  acceptance criteria and are never copied into the checklist.
 - **Definition of Done** — a checklist of **checkable** acceptance criteria. The worker copies
   these verbatim, the review verifies them, and the PR body ticks them. Always include a tests item.
 - **Reference** (optional) — relevant files/paths, to save the worker discovery time.
@@ -89,6 +95,11 @@ Copy this into a new task's description and fill it in (drop sections that don't
 
 ### Dependencies
 <what it relies on, or "none">
+
+### Verification
+- Steps: <the finding's reproduction steps, verbatim, numbered — bug tickets only, optional>
+- Expected: <the expected result, verbatim>
+- Data state: <what happens to rows created before the fix; verify on a record created after it>
 
 ### Definition of Done
 - [ ] <checkable acceptance criterion>

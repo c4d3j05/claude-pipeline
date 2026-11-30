@@ -218,6 +218,35 @@ def test_trailer_lines_after_the_definition_of_done_are_not_criteria():
     assert prompt.acceptance_criteria(html_desc) == ["one"]
 
 
+VERIFICATION_SECTION = (
+    "### Verification\n"
+    "- Steps:\n"
+    "  1. Log in as OWNER\n"
+    "  2. Open a company account with fiscal year-end January 31 > New engagement\n"
+    "- Expected: A T2 obligation covers the corporation's fiscal period (2026-02-01 to 2027-01-31)\n"
+    "- Data state: Occurrences created before the fix keep the work-window period. Verify on a record"
+    " created after the fix is deployed; never judge rows that existed before it.\n"
+    "- Previous attempt: task #859 merged in R-4 at af29cd3 did not hold on UAT.\n\n"
+)
+
+
+def test_a_verification_section_before_the_definition_of_done_is_not_a_criterion():
+    # planner change verification-section: the section sits between the ticket's own sections and the
+    # Definition of Done. The worker and reviewer see it in the stripped description; the criteria are
+    # the Definition of Done items only.
+    desc = TICKET_DESC.replace("### Definition of Done\n", VERIFICATION_SECTION + "### Definition of Done\n")
+    assert prompt.acceptance_criteria(desc) == prompt.acceptance_criteria(TICKET_DESC)
+    wp = prompt.worker_prompt(1, "t", desc, "task-1-t")
+    assert "never judge rows that existed before it" in wp
+    assert "Previous attempt: task #859" in wp
+    assert "- [ ] Expected:" not in wp and "- [ ] Steps:" not in wp
+    # the same section as planner's HTML
+    html_desc = ("<h3>Verification</h3><ul><li>Steps:<ol><li>Log in</li></ol></li><li>Expected: ok</li>"
+                 "<li>Data state: fresh rows only</li></ul>"
+                 "<h3>Definition of Done</h3><ul><li>one</li></ul><p>Touches: a.py</p>")
+    assert prompt.acceptance_criteria(html_desc) == ["one"]
+
+
 def test_criteria_carry_no_checkbox_prefix_into_the_pr_and_worker_prompts():
     from types import SimpleNamespace
 
